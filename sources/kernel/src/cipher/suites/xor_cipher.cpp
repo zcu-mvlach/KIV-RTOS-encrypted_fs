@@ -29,7 +29,7 @@ CXor_Cipher::CXor_Cipher()
         static_cast<uint32_t>(sizeof(TXor_Context))
     }) {}
 
-NCipher_Result CXor_Cipher::Init_Context(void *ctx, const uint8_t *key, const uint32_t key_len, const uint8_t *nonce_prefix) const {
+NCipher_Result CXor_Cipher::Init_Context(void* ctx, const uint8_t* key, const uint32_t key_len, const uint8_t* nonce_prefix) const {
     // validace parametru
     if (ctx == nullptr || key == nullptr || nonce_prefix == nullptr) {
         return NCipher_Result::Bad_Argument;
@@ -58,24 +58,24 @@ NCipher_Result CXor_Cipher::Init_Context(void *ctx, const uint8_t *key, const ui
     return NCipher_Result::Ok;
 }
 
-NCipher_Result CXor_Cipher::Encrypt(void *ctx, const uint8_t *aad, uint32_t aad_len,
-                                       const uint8_t *plain, uint32_t plain_len,
-                                       uint8_t *out, uint32_t &out_len) const {
+NCipher_Result CXor_Cipher::Encrypt(void* ctx, const uint8_t* aad, uint32_t aad_len,
+                                       const uint8_t* plain, uint32_t plain_len,
+                                       uint8_t* out, uint32_t& out_len) const {
     // TODO: need to be implemented
     return NCipher_Result::Bad_Format;
 }
 
-NCipher_Result CXor_Cipher::Decrypt(void *ctx, const uint8_t *aad, uint32_t aad_len,
-                                     const uint8_t *rec, uint32_t rec_len,
-                                     uint8_t *plain, uint32_t &plain_len) const {
+NCipher_Result CXor_Cipher::Decrypt(void* ctx, const uint8_t* aad, uint32_t aad_len,
+                                     const uint8_t* rec, uint32_t rec_len,
+                                     uint8_t* plain, uint32_t& plain_len) const {
     // TODO: need to be implemented
     return NCipher_Result::Bad_Format;
 }
 
-NCipher_Result CXor_Cipher::Parse_Header(const uint8_t *hdr, uint32_t hdr_len, uint32_t &total_len) const {
+NCipher_Result CXor_Cipher::Parse_Header(const uint8_t* hdr, uint32_t hdr_len, uint32_t& total_len) const {
     return Parse_Common_Header(hdr, hdr_len, total_len);
 }
 
-void CXor_Cipher::Destroy_Context(void *ctx) const {
+void CXor_Cipher::Destroy_Context(void* ctx) const {
     Secure_Zero(ctx, static_cast<uint32_t>(sizeof(TXor_Context)));
 }

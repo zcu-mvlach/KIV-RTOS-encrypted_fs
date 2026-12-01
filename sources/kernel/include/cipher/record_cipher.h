@@ -49,7 +49,7 @@ class IRecord_Cipher {
          * @param info Popis sifry
          * @return Konstantni reference na popis
          */
-        IRecord_Cipher(const TCipher_Info &info) : mInfo(info) {}
+        IRecord_Cipher(const TCipher_Info& info) : mInfo(info) {}
 
         /**
          * @brief Spolecna implementace Parse_Header pro sifry se standardnim formatem hlavicky
@@ -68,13 +68,13 @@ class IRecord_Cipher {
          * @return NCipher_Result::Ok pokud je hlavicka platna, Bad_Argument pri nullptr nebo
          *         malo bajtech, Bad_Format pri cizim suite_id nebo prilis velke delce dat
          */
-        NCipher_Result Parse_Common_Header(const uint8_t *hdr, uint32_t hdr_len, uint32_t &total_len) const;
+        NCipher_Result Parse_Common_Header(const uint8_t* hdr, uint32_t hdr_len, uint32_t& total_len) const;
 
     public:
         virtual ~IRecord_Cipher() = default;
 
         // Metoda vracejici info o dane sifre
-        const TCipher_Info &Info() const { return mInfo; }
+        const TCipher_Info& Info() const { return mInfo; }
 
         /**
          * @brief Pripravi kontext sifry z klice a prefixu nonce
@@ -88,7 +88,7 @@ class IRecord_Cipher {
          * @param   nonce_prefix  Prefix nonce (8 B); ma byt ruzny pro kazdeho zapisovatele
          * @return Ok, nebo Bad_Argument pri nullptr nebo nevyhovujicim klici
          */
-        virtual NCipher_Result Init_Context(void *ctx, const uint8_t *key, const uint32_t key_len, const uint8_t *nonce_prefix) const = 0;
+        virtual NCipher_Result Init_Context(void* ctx, const uint8_t* key, const uint32_t key_len, const uint8_t* nonce_prefix) const = 0;
 
         /**
          * @brief Zasifruje plaintext do jednoho zaznamu (hlavicka, nonce, data, tag)
@@ -107,9 +107,9 @@ class IRecord_Cipher {
          * @return Ok; Bad_Argument pri spatnych ukazatelich nebo delce; Nonce_Exhausted,
          *         pokud je citac vycerpan (kanal je nutne otevrit znovu)
          */
-        virtual NCipher_Result Encrypt(void *ctx, const uint8_t *aad, uint32_t aad_len,
-                                    const uint8_t *plain, uint32_t plain_len,
-                                    uint8_t *out, uint32_t &out_len) const = 0;
+        virtual NCipher_Result Encrypt(void* ctx, const uint8_t* aad, uint32_t aad_len,
+                                     const uint8_t* plain, uint32_t plain_len,
+                                     uint8_t* out, uint32_t& out_len) const = 0;
 
         /**
          * @brief Overi a desifruje cely zaznam
@@ -129,9 +129,9 @@ class IRecord_Cipher {
          * @return Ok; Bad_Format (kratky zaznam, jine suite_id, nesedi len); Auth_Failed
          *         (tag nesedi); Replay (nonce uz videna nebo starsi); Bad_Argument
          */
-        virtual NCipher_Result Decrypt(void *ctx, const uint8_t *aad, uint32_t aad_len,
-                                    const uint8_t *rec, uint32_t rec_len,
-                                    uint8_t *plain, uint32_t &plain_len) const = 0;
+        virtual NCipher_Result Decrypt(void* ctx, const uint8_t* aad, uint32_t aad_len,
+                                    const uint8_t* rec, uint32_t rec_len,
+                                    uint8_t* plain, uint32_t& plain_len) const = 0;
 
         /**
          * @brief Z hlavicky zaznamu zjisti celkovou delku zaznamu
@@ -145,7 +145,7 @@ class IRecord_Cipher {
          * @return Ok; Bad_Format, pokud je hlavicka neplatna (jine suite_id, nesmyslne len);
          *         Bad_Argument, pokud je hdr_len mensi nez Info().header_len
          */
-        virtual NCipher_Result Parse_Header(const uint8_t *hdr, uint32_t hdr_len, uint32_t &total_len) const = 0;
+        virtual NCipher_Result Parse_Header(const uint8_t* hdr, uint32_t hdr_len, uint32_t& total_len) const = 0;
 
         /**
          * @brief Vynuluje citlive udaje v kontextu (klic, citace)
@@ -154,5 +154,5 @@ class IRecord_Cipher {
          *
          * @param   ctx  Kontext k vymazani
          */
-        virtual void Destroy_Context(void *ctx) const = 0;
+        virtual void Destroy_Context(void* ctx) const = 0;
 };

@@ -7,7 +7,7 @@ namespace {
     constexpr uint32_t Upper_Size_Header_Pos = 3;
 }
 
-NCipher_Result IRecord_Cipher::Parse_Common_Header(const uint8_t *hdr, uint32_t hdr_len, uint32_t &total_len) const {
+NCipher_Result IRecord_Cipher::Parse_Common_Header(const uint8_t* hdr, uint32_t hdr_len, uint32_t& total_len) const {
     if (hdr == nullptr || hdr_len < mInfo.header_len) {
         return NCipher_Result::Bad_Argument;
     }
