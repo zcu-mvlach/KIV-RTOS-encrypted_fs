@@ -19,6 +19,120 @@ namespace {
         uint32_t last_counter;      // posledni prijaty citac
         bool has_last;              // overeni prijeti nejakeho zaznamu
     };
+
+    // --- Konstanty pro FNV-1a ---
+    
+    // pocatecni hodnota hashe
+    constexpr uint32_t Fnv_Offset_Basis = 0x811C9DC5;
+
+    // nasobitel, kterym se hash mici po kazdem bajtu
+    constexpr uint32_t Fnv_Prime        = 0x01000193;
+
+    // nahradni seed pro pripad, ze hash vyjde 0
+    constexpr uint32_t Seed_Fallback    = 0x6D2B79F5;
+
+    /**
+     * @brief Pridava bajty do rozpracovaneho hashe FNV-1a
+     *
+     * @param hash Aktualni hash
+     * @param data Ukazatel na bajty, ktere se pridaji do hashe
+     * @param data_length Pocet bajtu v data (pro 0 se hash nezmeni)
+     * @return Novy hash
+     */
+    uint32_t Fnv1a_Update(uint32_t hash, const uint8_t* data, uint32_t data_length) {
+        for (uint32_t i = 0; i < data_length; i++) {
+            hash = (hash ^ data[i]) * Fnv_Prime;
+        }
+        return hash;
+    }
+
+    /**
+     * @brief Vygeneruje dalsi cislo posloupnosti generatoru xorshift32
+     *
+     * @param state Aktualni stav generatoru, funkce ho prepise novou hodnotou
+     * @return Nova hodnota stavu
+     */
+    uint32_t XorShift32_Next(uint32_t& state) {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        return state;
+    }
+
+    /**
+     * @brief Vyrobi pocatecni stav generatoru z klice a nonce
+     *
+     * Seed zavisi na klici i na nonce, takze kazdy zaznam ma jiny keystream
+     *
+     * @param key Klic o delce Key_Len bajtu
+     * @param nonce Nonce o delce Nonce_Len bajtu (prefix i citac)
+     * @return Seed, nikdy 0
+     */
+    uint32_t Make_Seed(const uint8_t* key, const uint8_t* nonce) {
+        uint32_t seed = Fnv_Offset_Basis;
+        seed = Fnv1a_Update(seed, key, Key_Len);
+        seed = Fnv1a_Update(seed, nonce, Nonce_Len);
+
+        return seed != 0 ? seed : Seed_Fallback;
+    }
+
+    /**
+     * @brief Xoruje data keystreamem vygenerovanym ze seedu
+     *
+     * Sifrovani i desifrovani je stejna operace
+     *
+     * @param seed Pocatecni stav generatoru
+     * @param in Vstupni data
+     * @param out Vystupni data
+     * @param length Pocet bajtu ke zpracovani
+     */
+    void Apply_Keystream(uint32_t seed, const uint8_t* in, uint8_t* out, uint32_t length) {
+        uint32_t state = seed;
+
+        for (uint32_t i = 0; i < length; i++) {
+            // jedno cislo genratoru je pro 4 bajty
+            if (i % 4 == 0) {
+                XorShift32_Next(state);
+            }
+
+            // oriznuti keystreamu na 8 bitu
+            uint8_t keystream_byte = static_cast<uint8_t>(state >> (8 * (i % 4)));
+            out[i] = static_cast<uint8_t>(in[i] ^ keystream_byte);
+        }
+    }
+
+    /**
+     * @brief Spocita 4bajtovy autentizacni tag zaznamu
+     *
+     * Hashuje se klic, pridavna data, hlavicka, nonce a zasifrovana data
+     * (v tomto poradi). Encrypt i Decrypt musi funkci volat se stejnymi vstupy
+     *
+     * @param key Klic o delce Key_Len bajtu
+     * @param aad Pridavna data, muze byt nullptr pokud je aad_len 0
+     * @param aad_len Delka pridavnych dat v bajtech
+     * @param header Hlavicka zaznamu o delce Record_Header_Len bajtu
+     * @param nonce Nonce o delce Nonce_Len bajtu
+     * @param ciphertext Zasifrovana data
+     * @param ciphertext_len Delka zasifrovanych dat v bajtech
+     * @return 32bitovy tag
+     */
+    uint32_t Compute_Tag(const uint8_t* key, const uint8_t* aad, uint32_t aad_len,
+                         const uint8_t* header, const uint8_t* nonce,
+                         const uint8_t* ciphertext, uint32_t ciphertext_len) {
+        uint32_t hash = Fnv_Offset_Basis;
+        // klic
+        hash = Fnv1a_Update(hash, key, Key_Len);
+        // pridavna data
+        hash = Fnv1a_Update(hash, aad, aad_len);
+        // hlavicka
+        hash = Fnv1a_Update(hash, header, Record_Header_Len);
+        // nonce
+        hash = Fnv1a_Update(hash, nonce, Nonce_Len);
+        // zasifrovana data
+        hash = Fnv1a_Update(hash, ciphertext, ciphertext_len);
+
+        return hash;
+    }
 }
 
 CXor_Cipher::CXor_Cipher()
@@ -29,7 +143,8 @@ CXor_Cipher::CXor_Cipher()
         static_cast<uint32_t>(sizeof(TXor_Context))
     }) {}
 
-NCipher_Result CXor_Cipher::Init_Context(void* ctx, const uint8_t* key, const uint32_t key_len, const uint8_t* nonce_prefix) const {
+NCipher_Result CXor_Cipher::Init_Context(void* ctx, const uint8_t* key, const uint32_t key_len,
+                                         const uint8_t* nonce_prefix) const {
     // validace parametru
     if (ctx == nullptr || key == nullptr || nonce_prefix == nullptr) {
         return NCipher_Result::Bad_Argument;
