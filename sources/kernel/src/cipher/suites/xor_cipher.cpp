@@ -3,7 +3,7 @@
 #include <cipher/cipher_utils.h>
 
 namespace {
-    // Metadata XOR sifry
+    // --- Metadata XOR sifry ---
     constexpr uint32_t Key_Len      = 32;   // delka klice
     constexpr uint32_t Prefix_Len   = 8;    // delka prefixu nonce
     constexpr uint32_t Counter_Len  = 4;    // delka citace v nonce
@@ -11,7 +11,7 @@ namespace {
     constexpr uint32_t Tag_Len      = 4;    // delka tagu
     constexpr uint32_t Record_Overhead = Record_Header_Len + Nonce_Len + Tag_Len;   // 20
 
-    // Stav jednoho kanalu
+    // --- Stav jednoho kanalu ---
     struct TXor_Context {
         uint8_t key[Key_Len];
         uint8_t nonce_prefix[Prefix_Len];
@@ -20,7 +20,7 @@ namespace {
         bool has_last;              // overeni prijeti nejakeho zaznamu
     };
 
-    // --- Konstanty pro FNV-1a ---
+    // --- Konstanty pro funkce ---
     
     // pocatecni hodnota hashe
     constexpr uint32_t Fnv_Offset_Basis = 0x811C9DC5;
@@ -30,6 +30,17 @@ namespace {
 
     // nahradni seed pro pripad, ze hash vyjde 0
     constexpr uint32_t Seed_Fallback    = 0x6D2B79F5;
+
+    constexpr uint32_t Max_Counter      = 0xFFFFFFFF;
+
+    // Pozice dat v hlavicce
+    constexpr uint32_t SUITE_ID_POS     = 0;
+    constexpr uint32_t FLAG_POS         = 1;
+    constexpr uint32_t LEN_POS_ST       = 2;
+    constexpr uint32_t LEN_POS_ND       = 3;
+
+
+    // --- Pomocne funkce ---
 
     /**
      * @brief Pridava bajty do rozpracovaneho hashe FNV-1a
@@ -155,7 +166,7 @@ NCipher_Result CXor_Cipher::Init_Context(void* ctx, const uint8_t* key, const ui
         return NCipher_Result::Bad_Argument;
     }
 
-    // create context
+    // vytvor kontext
     TXor_Context* c = static_cast<TXor_Context *>(ctx);
 
     for (uint32_t i = 0; i < Key_Len; i++) {
@@ -176,15 +187,120 @@ NCipher_Result CXor_Cipher::Init_Context(void* ctx, const uint8_t* key, const ui
 NCipher_Result CXor_Cipher::Encrypt(void* ctx, const uint8_t* aad, uint32_t aad_len,
                                        const uint8_t* plain, uint32_t plain_len,
                                        uint8_t* out, uint32_t& out_len) const {
-    // TODO: need to be implemented
-    return NCipher_Result::Bad_Format;
+    // nastaveni out_len na 0
+    out_len = 0;
+
+    // validace argumentu
+    if (ctx == nullptr || out == nullptr ||
+        (aad == nullptr && aad_len != 0) || 
+        (plain == nullptr && plain_len != 0) ||
+        plain_len > Record_Max_Plain) {
+        return NCipher_Result::Bad_Argument;
+    } 
+
+    // nacteni kontextu 
+    TXor_Context* xor_ctx = static_cast<TXor_Context*>(ctx);
+
+    // validace nonce
+    if (xor_ctx->send_counter == Max_Counter) {
+        return NCipher_Result::Nonce_Exhausted;
+    }
+
+    // zapis hlavicky do out - pomoci Little Endian
+    out[SUITE_ID_POS] = static_cast<uint8_t>(Info().suite_id); // zapis suite_id
+    out[FLAG_POS] = 0; // xor nema zadne flags
+    out[LEN_POS_ST] = static_cast<uint8_t>(plain_len & 0xFF);
+    out[LEN_POS_ND] = static_cast<uint8_t>(plain_len >> 8);
+
+    // zkopirovani dat nonce
+    for (uint32_t i = 0; i < Prefix_Len; i++) {
+        out[Record_Header_Len + i] = xor_ctx->nonce_prefix[i];
+    }
+
+    Store_U32_LE(out + Record_Header_Len + Prefix_Len, xor_ctx->send_counter);
+
+    // vytvorit seed
+    uint8_t* nonce_out = out + Record_Header_Len;
+    uint32_t seed = Make_Seed(xor_ctx->key, nonce_out);
+
+    // zapis dat
+    uint8_t* data_out  = out + Record_Header_Len + Nonce_Len;
+    Apply_Keystream(seed, plain, data_out, plain_len);
+
+    // vypocet a zapis tagu
+    uint32_t tag = Compute_Tag(xor_ctx->key, aad, aad_len, out, nonce_out, data_out, plain_len);
+    Store_U32_LE(data_out + plain_len, tag);
+
+    // zaznam hotov - nuntost updatu inforamci
+    xor_ctx->send_counter++;
+    out_len = Record_Header_Len + Nonce_Len + plain_len + Tag_Len;
+
+    return NCipher_Result::Ok;
 }
 
 NCipher_Result CXor_Cipher::Decrypt(void* ctx, const uint8_t* aad, uint32_t aad_len,
                                      const uint8_t* rec, uint32_t rec_len,
                                      uint8_t* plain, uint32_t& plain_len) const {
-    // TODO: need to be implemented
-    return NCipher_Result::Bad_Format;
+    plain_len = 0;
+
+    // validace argumentu
+    if (ctx == nullptr || rec == nullptr || plain == nullptr ||
+        (aad == nullptr && aad_len != 0)) {
+        return NCipher_Result::Bad_Argument;
+    }
+
+    if (rec_len < Record_Overhead) {
+        return NCipher_Result::Bad_Format;
+    }
+
+    // nacteni kontextu 
+    TXor_Context* xor_ctx = static_cast<TXor_Context*>(ctx);
+
+    // kontrola formatu hlavicky
+    uint32_t total_len = 0;
+    NCipher_Result result = Parse_Header(rec, rec_len, total_len);
+
+    if (result != NCipher_Result::Ok) {
+        return result;
+    }
+
+    if (total_len != rec_len) {
+        return NCipher_Result::Bad_Format;
+    }
+
+    uint32_t data_len = rec_len - Record_Overhead;
+
+    // validace tagu
+    const uint8_t* nonce_pos = rec + Record_Header_Len;
+    const uint8_t* cipher_txt = rec + Record_Header_Len + Nonce_Len;
+    uint32_t tag = Compute_Tag(xor_ctx->key, aad, aad_len, rec, nonce_pos, cipher_txt, data_len);
+
+    uint8_t expected_tag[Tag_Len];
+    Store_U32_LE(expected_tag, tag);
+
+    const uint8_t* received_tag = cipher_txt + data_len;
+
+    if (!Const_Time_Equal(expected_tag, received_tag, Tag_Len)) {
+        return NCipher_Result::Auth_Failed;
+    }
+
+    // validace counteru - nactu pouzity a provonam s naposledy jiz pouzitym z kontextu
+    uint32_t curr_counter = Load_U32_LE(rec + Record_Header_Len + Prefix_Len);
+
+    if (xor_ctx->has_last && curr_counter <= xor_ctx->last_counter) {
+        return NCipher_Result::Replay;
+    }
+
+    // desifrovani
+    uint32_t seed = Make_Seed(xor_ctx->key, nonce_pos);
+    Apply_Keystream(seed, cipher_txt, plain, data_len);
+
+    // aktualizace metadat
+    plain_len = data_len;
+    xor_ctx->has_last = true;
+    xor_ctx->last_counter = curr_counter;
+
+    return NCipher_Result::Ok;
 }
 
 NCipher_Result CXor_Cipher::Parse_Header(const uint8_t* hdr, uint32_t hdr_len, uint32_t& total_len) const {
