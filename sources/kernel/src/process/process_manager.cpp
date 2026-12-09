@@ -67,7 +67,11 @@ bool CProcess_Manager::Notify_Process(uint32_t pid, IFile* notifier_file) {
     // pokud task ceka pomoci WaitAll na vice souboru, je treba ulozit, ze ktereho souboru prisla notifikace
     if (task->is_multi_file_wait) {
         for (uint32_t i = 0; i < Max_Process_Opened_Files; i++) {
-            if (task->opened_files[i] == notifier_file) {
+            // bereme jen handly z aktualni WaitAll sady a porovnavame surove objekty (dekorator ma jinou adresu nez kanal, ktery notifikuje)
+            const bool in_wait_set = (task->multi_wait_fd_bitmap & (1u << i)) != 0;
+            IFile* opened = task->opened_files[i];
+
+            if (in_wait_set && opened && opened->Get_Raw() == notifier_file) {
                 task->multi_wait_ready_fd = i;
                 break;
             }
@@ -235,24 +239,18 @@ void CProcess_Manager::Switch_To(CProcess_List_Node* node) {
     }
 }
 
-uint32_t CProcess_Manager::Map_File_To_Current(IFile* file) {
-    // TODO: zamek
-
+uint32_t CProcess_Manager::Find_Free_Slot_Current() {
     TTask_Struct* current = Get_Current_Process();
     if (!current) {
         return Invalid_Handle;
     }
 
-    // najdeme volny slot, pokud je
     for (uint32_t i = 0; i < Max_Process_Opened_Files; i++) {
-        // volny slot - namapujeme soubor a vracime handle (index do tabulky)
         if (current->opened_files[i] == nullptr) {
-            current->opened_files[i] = file;
             return i;
         }
     }
 
-    // nenasli jsme - vracime neplatny handle (vnejsi kod nejspis bude chtit soubor zase zavrit)
     return Invalid_Handle;
 }
 
@@ -277,8 +275,9 @@ void CProcess_Manager::Close_All_Files(TTask_Struct* task) {
 
     for (uint32_t i = 0; i < Max_Process_Opened_Files; i++) {
         if (task->opened_files[i]) {
-            task->opened_files[i]->Close();
+            IFile* file = task->opened_files[i];
             task->opened_files[i] = nullptr;
+            sFilesystem.Release_Opened_File(file);
         }
     }
 }
@@ -343,18 +342,20 @@ void CProcess_Manager::Handle_Filesystem_SWI(NSWI_Filesystem_Service svc_idx, ui
         case NSWI_Filesystem_Service::Open: {
             target.r0 = Invalid_Handle;
 
+            // nejdriv overime volny slot - soubor se bez nej neotevira, takze neni co vracet zpet
+            const uint32_t slot = Find_Free_Slot_Current();
+            if (slot == Invalid_Handle) {
+                return;
+            }
+
             IFile* f = sFilesystem.Open(reinterpret_cast<const char*>(r0), static_cast<NFile_Open_Mode>(r1));
             if (!f) {
                 return;
             }
 
-            target.r0 = Map_File_To_Current(f);
-
-            // nepodarilo se namapovat, napr. proto, ze jsme dosahli limitu otevrenych souboru
-            if (target.r0 == Invalid_Handle) {
-                f->Close();
-                delete f;
-            }
+            // slot jsme ziskali vyse a mezi tim se neplanuje, takze je stale volny
+            Get_Current_Process()->opened_files[slot] = f;
+            target.r0 = slot;
             break;
         }
         case NSWI_Filesystem_Service::Read: {
@@ -382,7 +383,9 @@ void CProcess_Manager::Handle_Filesystem_SWI(NSWI_Filesystem_Service svc_idx, ui
                 return;
             }
 
-            target.r0 = mCurrent_Task_Node->task->opened_files[r0]->Close();
+            // ukazatel vezmeme z tabulky pred uvolnenim, po Release_Opened_File uz objekt nesmime pouzit
+            IFile* file = mCurrent_Task_Node->task->opened_files[r0];
+            target.r0 = sFilesystem.Release_Opened_File(file);
             Unmap_File_Current(r0);
 
             break;

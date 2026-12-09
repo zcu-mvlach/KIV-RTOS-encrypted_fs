@@ -34,7 +34,7 @@ int main(int argc, char** argv) {
         read(tiltsensor_file, &state, 1);
 
         if (state == '0') {
-            write(logpipe, "Tilt UP", 7);
+            write(logpipe, "Tilt UP", 8);
         } else {
             write(logpipe, "Tilt DOWN", 10);
         }

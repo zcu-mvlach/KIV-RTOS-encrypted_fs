@@ -182,6 +182,24 @@ IFile* CFilesystem::Open(const char* path, NFile_Open_Mode mode) {
     return nullptr;
 }
 
+bool CFilesystem::Release_Opened_File(IFile* file) {
+    if (!file) {
+        return false;
+    }
+
+    // vlastnictvi zjistime PRED Close(), aby se po smazani necetl uz neplatny objekt
+    const bool owned_by_handle = file->Is_Owned_By_Handle();
+
+    const bool closed = file->Close();
+
+    // sdilene objekty (pooly) se nemazou, jejich zivotnost resi spravce zdroju
+    if (owned_by_handle) {
+        delete file;
+    }
+
+    return closed;
+}
+
 void IFile::Wait_Enqueue_Current() {
     spinlock_lock(&mWait_Lock);
 
