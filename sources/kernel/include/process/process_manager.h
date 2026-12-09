@@ -82,8 +82,8 @@ class CProcess_Manager {
         // notifikuje blokovany proces (napr. spici nad mutexem, souborem, ...)
         bool Notify_Process(uint32_t pid, IFile* notifier_file);
 
-        // namapuje otevreny soubor na handle
-        uint32_t Map_File_To_Current(IFile* file);
+        // najde prvni volny slot (handle) v tabulce otevrenych souboru aktualniho procesu; Invalid_Handle, kdyz neni volny nebo proces neexistuje
+        uint32_t Find_Free_Slot_Current();
 
         // odmapuje soubor z daneho handle
         bool Unmap_File_Current(uint32_t handle);

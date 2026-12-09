@@ -61,11 +61,18 @@ class CUART_File final : public IFile {
             }
 
             if (mChannel == 0) {
+                // odpojime se od UARTu, aby po smazani objektu nezustal visici ukazatel v ovladaci (mWaiting_File)
+                sUART0.Wait_For_Event(nullptr);
                 sUART0.Close();
             }
             mChannel = -1;
 
             return IFile::Close();
+        }
+
+        // objekt vznika pro kazde otevreni (new v Open_File), proto ho po zavreni smaze Release_Opened_File
+        virtual bool Is_Owned_By_Handle() const override {
+            return true;
         }
 
         virtual bool IOCtl(NIOCtl_Operation dir, void* ctlptr) override {
