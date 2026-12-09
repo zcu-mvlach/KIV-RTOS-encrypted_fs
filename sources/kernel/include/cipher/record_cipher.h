@@ -2,7 +2,7 @@
 
 #include <hal/intdef.h>
 
-// Vysledek opearce sifroavni
+// Vysledek operace sifrovani
 enum class NCipher_Result : uint8_t {
     Ok = 0,
     Bad_Argument,    // spatny klic, buffer nebo delka zpravy
@@ -29,6 +29,10 @@ struct TCipher_Info {
     uint32_t context_size;  // kolik bajtu musi volajici alokovat pro kontext
 };
 
+// Konstanty spolecne pro sifry
+constexpr uint32_t Record_Header_Len = 4;   // delka hlavicky
+constexpr uint32_t Record_Max_Plain  = 64;  // maximalni delka plaintextu
+
 /**
  * @brief Rozhrani sifry pracujici po zaznamech
  * @note
@@ -41,16 +45,36 @@ class IRecord_Cipher {
 
     protected:
         /**
-         * @brief Vrati popis sifry (suite, delky klice, nonce, tagu, hlavicky, velikost kontextu).
+         * @brief Konstruktor, konkretni sifra v nem preda svuj popis
+         * @param info Popis sifry
          * @return Konstantni reference na popis
          */
-        IRecord_Cipher(const TCipher_Info &info) : mInfo(info) {}
+        IRecord_Cipher(const TCipher_Info& info) : mInfo(info) {}
+
+        /**
+         * @brief Spolecna implementace Parse_Header pro sifry se standardnim formatem hlavicky
+         *
+         * - Predpoklada hlavicku o delce Info().header_len, kde bajt 0 je identifikator sifry
+         *   (suite_id), bajt 1 jsou priznaky (flags) a bajty 2 az 3 jsou delka dat zaznamu
+         *   (len) v poradi little-endian. Celkova delka zaznamu se spocita jako
+         *   header_len + nonce_len + len + tag_len. 
+         * 
+         * - Sifra s jinym formatem hlavicky musi Parse_Header implementovat sama
+         *
+         * @param hdr Ukazatel na zacatek hlavicky zaznamu
+         * @param hdr_len Pocet dostupnych bajtu od hdr, musi byt alespon Info().header_len
+         * @param total_len Vystup: celkova delka zaznamu v bajtech (hlavicka, nonce, data, tag)
+         *                  Pri chybe je nastaveno na 0
+         * @return NCipher_Result::Ok pokud je hlavicka platna, Bad_Argument pri nullptr nebo
+         *         malo bajtech, Bad_Format pri cizim suite_id nebo prilis velke delce dat
+         */
+        NCipher_Result Parse_Common_Header(const uint8_t* hdr, uint32_t hdr_len, uint32_t& total_len) const;
 
     public:
         virtual ~IRecord_Cipher() = default;
 
         // Metoda vracejici info o dane sifre
-        const TCipher_Info &Info() const { return mInfo; }
+        const TCipher_Info& Info() const { return mInfo; }
 
         /**
          * @brief Pripravi kontext sifry z klice a prefixu nonce
@@ -60,10 +84,11 @@ class IRecord_Cipher {
          *
          * @param   ctx           Pamet pro kontext, po navratu inicializovana
          * @param   key           Klic o delce Info().key_len bajtu
+         * @param   key_len       Delka klice v bajtech 
          * @param   nonce_prefix  Prefix nonce (8 B); ma byt ruzny pro kazdeho zapisovatele
          * @return Ok, nebo Bad_Argument pri nullptr nebo nevyhovujicim klici
          */
-        virtual NCipher_Result Init_Context(void *ctx, const uint8_t *key, const uint8_t *nonce_prefix) const = 0;
+        virtual NCipher_Result Init_Context(void* ctx, const uint8_t* key, const uint32_t key_len, const uint8_t* nonce_prefix) const = 0;
 
         /**
          * @brief Zasifruje plaintext do jednoho zaznamu (hlavicka, nonce, data, tag)
@@ -82,9 +107,9 @@ class IRecord_Cipher {
          * @return Ok; Bad_Argument pri spatnych ukazatelich nebo delce; Nonce_Exhausted,
          *         pokud je citac vycerpan (kanal je nutne otevrit znovu)
          */
-        virtual NCipher_Result Encrypt(void *ctx, const uint8_t *aad, uint32_t aad_len,
-                                    const uint8_t *plain, uint32_t plain_len,
-                                    uint8_t *out, uint32_t &out_len) const = 0;
+        virtual NCipher_Result Encrypt(void* ctx, const uint8_t* aad, uint32_t aad_len,
+                                     const uint8_t* plain, uint32_t plain_len,
+                                     uint8_t* out, uint32_t& out_len) const = 0;
 
         /**
          * @brief Overi a desifruje cely zaznam
@@ -104,9 +129,9 @@ class IRecord_Cipher {
          * @return Ok; Bad_Format (kratky zaznam, jine suite_id, nesedi len); Auth_Failed
          *         (tag nesedi); Replay (nonce uz videna nebo starsi); Bad_Argument
          */
-        virtual NCipher_Result Decrypt(void *ctx, const uint8_t *aad, uint32_t aad_len,
-                                    const uint8_t *rec, uint32_t rec_len,
-                                    uint8_t *plain, uint32_t &plain_len) const = 0;
+        virtual NCipher_Result Decrypt(void* ctx, const uint8_t* aad, uint32_t aad_len,
+                                    const uint8_t* rec, uint32_t rec_len,
+                                    uint8_t* plain, uint32_t& plain_len) const = 0;
 
         /**
          * @brief Z hlavicky zaznamu zjisti celkovou delku zaznamu
@@ -120,7 +145,7 @@ class IRecord_Cipher {
          * @return Ok; Bad_Format, pokud je hlavicka neplatna (jine suite_id, nesmyslne len);
          *         Bad_Argument, pokud je hdr_len mensi nez Info().header_len
          */
-        virtual NCipher_Result Parse_Header(const uint8_t *hdr, uint32_t hdr_len, uint32_t &total_len) const = 0;
+        virtual NCipher_Result Parse_Header(const uint8_t* hdr, uint32_t hdr_len, uint32_t& total_len) const = 0;
 
         /**
          * @brief Vynuluje citlive udaje v kontextu (klic, citace)
@@ -129,5 +154,5 @@ class IRecord_Cipher {
          *
          * @param   ctx  Kontext k vymazani
          */
-        virtual void Destroy_Context(void *ctx) const = 0;
+        virtual void Destroy_Context(void* ctx) const = 0;
 };
