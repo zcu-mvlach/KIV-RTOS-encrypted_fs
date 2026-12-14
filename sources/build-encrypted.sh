@@ -1,16 +1,17 @@
 #!/bin/bash
 
 # Sestaveni s vybranou sadou demo tasku sifrovaneho FS.
-# Pouziti: ./build-encrypted.sh <KIV-DPP-01|KIV-DPP-02|NONE> [bcast|none]
+# Pouziti: ./build-encrypted.sh <KIV-DPP-01|KIV-DPP-02|NONE> [bcast|pipe|none]
 #   bcast - demo sifrovaneho broadcastu (vychozi)
+#   pipe  - demo plaintextovych rour (step 4a)
 #   none  - jen puvodni tasky KIV-RTOS
 # Cisteni build adresaru resi ./build.sh clean.
 
 DEMO_SET=${2:-bcast}
 
-if [ "$DEMO_SET" != "bcast" ] && [ "$DEMO_SET" != "none" ]; then
-    echo "Unknown demo set: $DEMO_SET (supported: bcast, none)"
-    echo "Usage: $0 <KIV-DPP-01|KIV-DPP-02|NONE> [bcast|none]"
+if [ "$DEMO_SET" != "bcast" ] && [ "$DEMO_SET" != "pipe" ] && [ "$DEMO_SET" != "none" ]; then
+    echo "Unknown demo set: $DEMO_SET (supported: bcast, pipe, none)"
+    echo "Usage: $0 <KIV-DPP-01|KIV-DPP-02|NONE> [bcast|pipe|none]"
     exit 1
 fi
 

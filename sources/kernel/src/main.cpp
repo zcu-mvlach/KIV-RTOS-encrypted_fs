@@ -36,6 +36,14 @@ extern "C" unsigned char __bcast_d_task_elf[];
 extern "C" unsigned int __bcast_d_task_elf_len;
 #endif
 
+#ifdef DEMO_SET_PIPE
+extern "C" unsigned char __pipe_a_task_elf[];
+extern "C" unsigned int __pipe_a_task_elf_len;
+
+extern "C" unsigned char __pipe_b_task_elf[];
+extern "C" unsigned int __pipe_b_task_elf_len;
+#endif
+
 extern "C" unsigned char __counter_task_elf[];
 extern "C" unsigned int __counter_task_elf_len;
 
@@ -59,6 +67,10 @@ extern "C" int _kernel_main(void) {
     sProcessMgr.Create_Process(__bcast_b_task_elf, __bcast_b_task_elf_len, false);
     sProcessMgr.Create_Process(__bcast_c_task_elf, __bcast_c_task_elf_len, false);
     sProcessMgr.Create_Process(__bcast_d_task_elf, __bcast_d_task_elf_len, false);
+#endif
+#ifdef DEMO_SET_PIPE
+    sProcessMgr.Create_Process(__pipe_a_task_elf, __pipe_a_task_elf_len, false);
+    sProcessMgr.Create_Process(__pipe_b_task_elf, __pipe_b_task_elf_len, false);
 #endif
     sProcessMgr.Create_Process(__counter_task_elf, __counter_task_elf_len, false);
     sProcessMgr.Create_Process(__tilt_task_elf, __tilt_task_elf_len, false);

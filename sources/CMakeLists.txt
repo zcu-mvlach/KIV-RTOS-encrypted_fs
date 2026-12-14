@@ -34,7 +34,7 @@ ENDIF()
 
 MESSAGE(STATUS "Building for RPi0 with expansion board: ${USE_EXPANSION_BOARD}")
 
-# sada demo tasku: bcast (vychozi) nebo none (jen puvodni tasky); pipe a uart pribudou pozdeji
+# sada demo tasku: bcast (vychozi), pipe (plaintext roury) nebo none (jen puvodni tasky); uart pribude pozdeji
 # -DDEMO_SET plati jen pro jedno nakonfigurovani (build-encrypted.sh): hodnota se z cache hned odstrani,
 # takze bezne ./build.sh vzdy sestavi vychozi sadu bez ohledu na predchozi sestaveni
 IF (DEFINED CACHE{DEMO_SET})
@@ -47,10 +47,12 @@ ENDIF()
 
 IF (DEMO_SET STREQUAL "bcast")
     ADD_DEFINITIONS(-DDEMO_SET_BCAST)
+ELSEIF (DEMO_SET STREQUAL "pipe")
+    ADD_DEFINITIONS(-DDEMO_SET_PIPE)
 ELSEIF (DEMO_SET STREQUAL "none")
     # bez demo tasku
 ELSE()
-    MESSAGE(FATAL_ERROR "Unknown demo set: ${DEMO_SET}. Supported sets are bcast or none.")
+    MESSAGE(FATAL_ERROR "Unknown demo set: ${DEMO_SET}. Supported sets are bcast, pipe or none.")
 ENDIF()
 
 MESSAGE(STATUS "Demo set: ${DEMO_SET}")

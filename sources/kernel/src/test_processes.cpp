@@ -10,5 +10,9 @@
 #include "../../userspace/build/src_bcast_c_task.h"
 #include "../../userspace/build/src_bcast_d_task.h"
 #endif
+#ifdef DEMO_SET_PIPE
+#include "../../userspace/build/src_pipe_a_task.h"
+#include "../../userspace/build/src_pipe_b_task.h"
+#endif
 
 // az budeme umet cist SD kartu, tento soubor uplne zmizi
