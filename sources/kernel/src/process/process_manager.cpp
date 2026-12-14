@@ -10,6 +10,8 @@
 
 #include <fs/filesystem.h>
 
+#include <cipher/cipher_utils.h>
+
 #include <drivers/uart.h>
 #include <drivers/timer.h>
 
@@ -132,7 +134,7 @@ uint32_t CProcess_Manager::Create_Process(unsigned char* elf_file_data, unsigned
     task->cpu_context.pc = is_system ? reinterpret_cast<unsigned long>(&system_process_bootstrap) : reinterpret_cast<unsigned long>(&user_process_bootstrap);
     // sp = zasobnik, vzdy je relokovany na nejakou fixni pamet, pro nas je jednoduche volit ho o velikosti 1MB
     // pozn. zasobnik roste na druhou stranu, takze musime SP nastavit na konec stranky
-    task->cpu_context.sp = 0x90000000 + mem::PageSize;
+    task->cpu_context.sp = mem::User_Stack_Base + mem::PageSize;
 
     // alokujeme stranku pro kod a pro zasobnik
     uint32_t code_page_phys = static_cast<unsigned long>(sPage_Manager.Alloc_Page()) - mem::MemoryVirtualBase;
@@ -149,9 +151,9 @@ uint32_t CProcess_Manager::Create_Process(unsigned char* elf_file_data, unsigned
     copy_kernel_page_table_to(pt);
 
     // namapujeme kodovou stranku na zacatek virtualni pameti
-    map_memory(pt, code_page_phys, 0x00000000);
+    map_memory(pt, code_page_phys, mem::User_Code_Base);
     // namapujeme zasobnik na 0x90000000
-    map_memory(pt, stack_page_phys, 0x90000000);
+    map_memory(pt, stack_page_phys, mem::User_Stack_Base);
 
     // nakopirujeme kod do kodove stranky, vysledkem nacitani je i PC vstupniho bodu procesu
     const uint32_t elf_pc = CELF_Loader::Load_ELF32_Image(elf_file_data, reinterpret_cast<unsigned char*>(code_page_phys) + mem::MemoryVirtualBase, mem::PageSize);
@@ -331,6 +333,94 @@ void CProcess_Manager::Handle_Process_SWI(NSWI_Process_Service svc_idx, uint32_t
     }
 }
 
+// Zkopiruje bajty z pameti uzivatele do jadra; rozsah musi byt uz overeny (Is_User_Range), bajty se kopiruji jeden po druhem kvuli zarovnani
+static void Copy_From_User(const uint8_t* user_src, uint8_t* kernel_dst, uint32_t len) {
+    for (uint32_t i = 0; i < len; i++) {
+        kernel_dst[i] = user_src[i];
+    }
+}
+
+// Zkopiruje retezec (cestu) z pameti uzivatele do jadra; kazdy bajt se overi, ukoncovaci nula musi byt v prvnich max_len bajtech
+static bool Copy_User_Path(uint32_t user_path, char* path, uint32_t max_len) {
+    for (uint32_t i = 0; i < max_len; i++) {
+        const uint32_t addr = user_path + i;
+
+        // addr < user_path znamena preteceni pres konec adresoveho prostoru
+        if (addr < user_path || !mem::Is_User_Range(addr, 1)) {
+            return false;
+        }
+
+        path[i] = *reinterpret_cast<const char*>(addr);
+        if (path[i] == '\0') {
+            return true;
+        }
+    }
+
+    // ukoncovaci nula se nevesla do max_len bajtu
+    return false;
+}
+
+// Zkopiruje a overi parametry sifrovaneho otevreni z r2; encrypted = false znamena bezne otevreni (r2 = 0 nebo mode None)
+// Klic se kopiruje do request; volajici ho po pouziti vynuluje (i kdyz tato funkce selze)
+static bool Copy_And_Validate_Encryption_Params(uint32_t user_params, TEncryption_Request& request, bool& encrypted) {
+    encrypted = false;
+
+    // r2 = 0 je bezne otevreni (stare volani bez parametru)
+    if (user_params == 0) {
+        return true;
+    }
+
+    if (!mem::Is_User_Range(user_params, sizeof(TEncryption_Params))) {
+        return false;
+    }
+
+    TEncryption_Params params;
+    Copy_From_User(reinterpret_cast<const uint8_t*>(user_params), reinterpret_cast<uint8_t*>(&params), sizeof(TEncryption_Params));
+
+    if (params.mode == NEncryption_Mode::None) {
+        return true;
+    }
+
+    if (params.mode != NEncryption_Mode::Encrypted) {
+        return false;
+    }
+
+    // klic musi mit rozumnou delku a jeho rozsah musi lezet v pameti uzivatele (delka se overuje driv, nez se pouzije)
+    const bool key_len_ok = (params.key_len >= 1) && (params.key_len <= Encryption_Max_Key_Len);
+    if (!key_len_ok) {
+        return false;
+    }
+
+    if (!mem::Is_User_Range(reinterpret_cast<uint32_t>(params.key), params.key_len)) {
+        return false;
+    }
+
+    request.suite = params.suite;
+    request.key_len = params.key_len;
+    Copy_From_User(params.key, request.key, params.key_len);
+
+    encrypted = true;
+    return true;
+}
+
+// Otevre soubor pro proces; pri sifrovanem otevreni predava dekoratoru kopii klice, ktera se na konci vzdy vynuluje
+static IFile* Open_File_With_Params(const char* path, NFile_Open_Mode mode, uint32_t user_params) {
+    TEncryption_Request request;
+    bool encrypted = false;
+
+    const bool params_ok = Copy_And_Validate_Encryption_Params(user_params, request, encrypted);
+
+    IFile* file = nullptr;
+    if (params_ok) {
+        file = sFilesystem.Open(path, mode, encrypted ? &request : nullptr);
+    }
+
+    // jediny vystupni bod: klic z jadra se vynuluje na vsech cestach (uspech, chyba parametru, chyba otevreni)
+    Secure_Zero(&request, sizeof(request));
+
+    return file;
+}
+
 void CProcess_Manager::Handle_Filesystem_SWI(NSWI_Filesystem_Service svc_idx, uint32_t r0, uint32_t r1, uint32_t r2, TSWI_Result& target) {
 
     // TODO: signalizace chyby
@@ -348,7 +438,13 @@ void CProcess_Manager::Handle_Filesystem_SWI(NSWI_Filesystem_Service svc_idx, ui
                 return;
             }
 
-            IFile* f = sFilesystem.Open(reinterpret_cast<const char*>(r0), static_cast<NFile_Open_Mode>(r1));
+            // cesta se kopiruje do jadra (overeny rozsah, ukoncena nulou); r2 jsou volitelne parametry sifrovani
+            char path[MaxPathLength];
+            if (!Copy_User_Path(r0, path, MaxPathLength)) {
+                return;
+            }
+
+            IFile* f = Open_File_With_Params(path, static_cast<NFile_Open_Mode>(r1), r2);
             if (!f) {
                 return;
             }

@@ -34,6 +34,27 @@ ENDIF()
 
 MESSAGE(STATUS "Building for RPi0 with expansion board: ${USE_EXPANSION_BOARD}")
 
+# sada demo tasku: bcast (vychozi) nebo none (jen puvodni tasky); pipe a uart pribudou pozdeji
+# -DDEMO_SET plati jen pro jedno nakonfigurovani (build-encrypted.sh): hodnota se z cache hned odstrani,
+# takze bezne ./build.sh vzdy sestavi vychozi sadu bez ohledu na predchozi sestaveni
+IF (DEFINED CACHE{DEMO_SET})
+    SET(DEMO_SET_REQUESTED "$CACHE{DEMO_SET}")
+    UNSET(DEMO_SET CACHE)
+    SET(DEMO_SET "${DEMO_SET_REQUESTED}")
+ELSE()
+    SET(DEMO_SET "bcast")
+ENDIF()
+
+IF (DEMO_SET STREQUAL "bcast")
+    ADD_DEFINITIONS(-DDEMO_SET_BCAST)
+ELSEIF (DEMO_SET STREQUAL "none")
+    # bez demo tasku
+ELSE()
+    MESSAGE(FATAL_ERROR "Unknown demo set: ${DEMO_SET}. Supported sets are bcast or none.")
+ENDIF()
+
+MESSAGE(STATUS "Demo set: ${DEMO_SET}")
+
 # rekurzivne pridame vsechny zdrojaky z kernel podslozky
 FILE(GLOB_RECURSE kernel_src "kernel/*.cpp" "kernel/*.c" "kernel/*.h" "kernel/*.hpp" "kernel/*.s")
 

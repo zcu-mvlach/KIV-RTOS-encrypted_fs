@@ -104,4 +104,5 @@ enum class NIOCtl_Operation {
     Set_Params      = 1,            // nastavi parametry (z poskytnute prepravky)
     Enable_Event_Detection  = 2,    // povoli detekci udalosti (specifikovanych v r2)
     Disable_Event_Detection = 3,    // zakaze detekci udalosti (specifikovanych v r2)
+    Get_Last_Error = 4,             // ziska chybu posledni operace sifrovaneho souboru (r2 = uint32_t* v pameti uzivatele, jen CEncrypted_File)
 };

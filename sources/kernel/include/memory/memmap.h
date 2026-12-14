@@ -27,4 +27,37 @@ namespace mem {
 
     // kolik stranek vlastne muzeme pridelit?
     constexpr uint32_t PageCount = PagingMemorySize / PageSize;
+
+    // uzivatelska stranka s kodem procesu (namapovana na 0x00000000, viz CProcess_Manager::Create_Process)
+    constexpr uint32_t User_Code_Base = 0x00000000;
+
+    // uzivatelska stranka se zasobnikem procesu (namapovana na 0x90000000, viz CProcess_Manager::Create_Process)
+    constexpr uint32_t User_Stack_Base = 0x90000000;
+
+    /**
+     * @brief Overi, ze cely rozsah [addr, addr + len) lezi uvnitr jedne uzivatelske stranky
+     *
+     * Delka se porovnava s velikosti stranky a adresa s bazi, takze se nic nesmi pretect.
+     * Adresa 0 se odmita, protoze jde o nullptr.
+     *
+     * @param addr Zacatek rozsahu v adresnim prostoru procesu
+     * @param len Delka rozsahu v bajtech (musi byt > 0)
+     * @return true pokud je cely rozsah uvnitr uzivatelske stranky, jinak false
+     */
+    inline bool Is_User_Range(uint32_t addr, uint32_t len) {
+        if (addr == 0 || len == 0) {
+            return false;
+        }
+
+        // rozsah se musi vejit do jedne stranky; len > PageSize by jinak pretekl pri odecteni
+        const bool fits_in_page_size = (len <= PageSize);
+        if (!fits_in_page_size) {
+            return false;
+        }
+
+        const bool in_code_page = (addr >= User_Code_Base) && (addr - User_Code_Base <= PageSize - len);
+        const bool in_stack_page = (addr >= User_Stack_Base) && (addr - User_Stack_Base <= PageSize - len);
+
+        return in_code_page || in_stack_page;
+    }
 }

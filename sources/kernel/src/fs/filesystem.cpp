@@ -7,6 +7,9 @@
 
 #include <drivers/uart.h>
 
+#include <cipher/cipher.h>
+#include <fs/encrypted_file.h>
+
 CFilesystem sFilesystem;
 
 CFilesystem::CFilesystem() {
@@ -127,7 +130,35 @@ void CFilesystem::Initialize() {
     }
 }
 
-IFile* CFilesystem::Open(const char* path, NFile_Open_Mode mode) {
+IFile* CFilesystem::Open(const char* path, NFile_Open_Mode mode, const TEncryption_Request* enc) {
+    // bezne otevreni: jen driver, zadny dekorator
+    if (!enc) {
+        return Open_Plain(path, mode);
+    }
+
+    // sifrovane otevreni: sifra a delka klice se overi PRED otevrenim driveru, takze se nic neotevre a neodmitne
+    const IRecord_Cipher* cipher = sCipher_Manager.Get_Cipher(enc->suite);
+    if (!cipher || enc->key_len != cipher->Info().key_len) {
+        return nullptr;
+    }
+
+    IFile* raw = Open_Plain(path, mode);
+    if (!raw) {
+        return nullptr;
+    }
+
+    // typ a kapacita kanalu se overuji az po otevreni (driver je tedy otevren, i kdyz se nakonec odmitne)
+    IFile* encrypted = CEncrypted_File::Create(raw, mode, cipher, *enc);
+    if (!encrypted) {
+        // raw soubor patri nam, takze ho uvolnime stejnou cestou jako pri bezne zavreni
+        Release_Opened_File(raw);
+        return nullptr;
+    }
+
+    return encrypted;
+}
+
+IFile* CFilesystem::Open_Plain(const char* path, NFile_Open_Mode mode) {
     char tmpName[MaxFilenameLength];
     const char* mpPtr;
 
