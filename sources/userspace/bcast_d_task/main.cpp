@@ -9,10 +9,10 @@
  * Poradi v kole: precte zaznam, ceka na token c_ok od C, zaloguje duvod a preda token d_ok tasku A.
  * Kazdy krok loguje PRED akci, aby poradi radku na UARTu odpovidalo poradi udalosti:
  *   "D fail <duvod>" po neuspesnem cteni, "D recv <payload>" po uspesnem cteni (u spatneho klice by nemelo nastat).
- * Kapacita kanalu (#96) je shodna s ostatnimi tasky; pri existujicim kanalu se ignoruje.
+ * Kapacita kanalu (#64 B plaintextu, rezie XOR se pricte) je shodna s ostatnimi tasky; pri existujicim kanalu se ignoruje.
  **/
 
-constexpr const char* Rec_Path = "SYS:bcast/rec#96";
+constexpr const char* Rec_Path = "SYS:bcast/rec#64";
 constexpr const char* C_Ok_Path = "SYS:bcast/c_ok#4";
 constexpr const char* D_Ok_Path = "SYS:bcast/d_ok#4";
 

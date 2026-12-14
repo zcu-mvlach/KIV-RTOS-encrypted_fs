@@ -42,8 +42,6 @@ namespace {
     }
 }
 
-CEncrypted_File* CEncrypted_File::sLive_Head = nullptr;
-
 CEncrypted_File::CEncrypted_File(IFile* inner, NFile_Open_Mode mode, const IRecord_Cipher* cipher)
     : IFile(inner->Get_File_Type()), mInner(inner), mMode(mode), mCipher(cipher) {
     //
@@ -66,11 +64,17 @@ IFile* CEncrypted_File::Create(IFile* raw, NFile_Open_Mode mode, const IRecord_C
 
     const TCipher_Info& info = cipher->Info();
 
-    // kanal musi pojmout nejvetsi zaznam, jinak by se Write mohl tise useknout
+    // kanal musi pojmout rezii zaznamu a aspon 1 B plaintextu; velikost #N uz v ceste obsahuje rezii (CFilesystem::Open)
+    const uint32_t overhead = Encrypted_Overhead_Len(info);
     const CBroadcast_Channel* channel = static_cast<const CBroadcast_Channel*>(raw);
-    if (channel->Get_Capacity() < Max_Record_Len(info)) {
+    const uint32_t capacity = channel->Get_Capacity();
+    if (capacity <= overhead) {
         return nullptr;
     }
+
+    // plaintext jednoho zapisu: nejvis max_plain a zaroven tak, aby zaznam (rezie + plaintext) nepresahl kanal
+    const uint32_t capacity_plain = capacity - overhead;
+    const uint32_t max_plain = (info.max_plain < capacity_plain) ? info.max_plain : capacity_plain;
 
     // objekt alokujeme bez konstruktoru (new by pri selhani alokace zavolal konstruktor na nullptr)
     void* memory = sKernelMem.Alloc(sizeof(CEncrypted_File));
@@ -79,6 +83,7 @@ IFile* CEncrypted_File::Create(IFile* raw, NFile_Open_Mode mode, const IRecord_C
     }
 
     CEncrypted_File* file = new (memory) CEncrypted_File(raw, mode, cipher);
+    file->mMax_Plain = max_plain;
 
     file->mCtx = sKernelMem.Alloc(info.context_size);
     file->mRec_Buf = static_cast<uint8_t*>(sKernelMem.Alloc(Max_Record_Len(info)));
@@ -98,9 +103,6 @@ IFile* CEncrypted_File::Create(IFile* raw, NFile_Open_Mode mode, const IRecord_C
         return nullptr;
     }
 
-    // registrace az po uspesne inicializaci (seznam se meni jen tady a v Close)
-    Live_Add(file);
-
     return file;
 }
 
@@ -116,7 +118,8 @@ uint32_t CEncrypted_File::Write(const char* buffer, uint32_t num) {
         return 0;
     }
 
-    if (num > mCipher->Info().max_plain) {
+    // zaznam (rezie + num) se musi vejit do kanalu; mMax_Plain to zarucuje uz v Create
+    if (num > mMax_Plain) {
         Set_Last_Error(NEncrypted_File_Error::Too_Long);
         return 0;
     }
@@ -229,7 +232,6 @@ bool CEncrypted_File::Close() {
 
     mClosed = true;
 
-    Live_Remove(this);
     Free_Resources();
 
     // vnitrni soubor uvolnuje spravce souboru (pooly se nemazou, per-open objekty se smazou)
@@ -303,38 +305,8 @@ bool CEncrypted_File::Wait_Dequeue_Process(uint32_t pid) {
     return mInner->Wait_Dequeue_Process(pid);
 }
 
-void CEncrypted_File::Live_Add(CEncrypted_File* file) {
-    file->mNext_Live = sLive_Head;
-    sLive_Head = file;
-}
-
-void CEncrypted_File::Live_Remove(CEncrypted_File* file) {
-    // prochazime ukazatele na ukazatele, takze se odebere i prvni prvek bez zvlastni vetve
-    CEncrypted_File** link = &sLive_Head;
-
-    while (*link) {
-        if (*link == file) {
-            *link = file->mNext_Live;
-            file->mNext_Live = nullptr;
-            return;
-        }
-
-        link = &(*link)->mNext_Live;
-    }
-}
-
-bool CEncrypted_File::Is_Prefix_Live(const uint8_t* prefix) {
-    for (CEncrypted_File* itr = sLive_Head; itr != nullptr; itr = itr->mNext_Live) {
-        if (Const_Time_Equal(itr->mNonce_Prefix, prefix, Encrypted_Nonce_Prefix_Len)) {
-            return true;
-        }
-    }
-
-    return false;
-}
-
 bool CEncrypted_File::Generate_Nonce_Prefix(uint8_t* prefix) {
-    // TRNG musi byt otevreny, jinak vraci konstantu; zavirame ho hned po generovani
+    // TRNG se otevira jen na dobu generovani; pri vyprseni warm-up limitu se nic negeneruje
     if (!sTRNG.Open(false)) {
         return false;
     }
@@ -342,13 +314,21 @@ bool CEncrypted_File::Generate_Nonce_Prefix(uint8_t* prefix) {
     // prefix ze dvou 32bitovych slov (8 B) v poradi little-endian
     const uint32_t word_len = sizeof(uint32_t);
     bool found = false;
+    bool trng_ok = true;
 
-    for (uint32_t attempt = 0; attempt < Nonce_Prefix_Attempts && !found; attempt++) {
-        Store_U32_LE(prefix, sTRNG.Get_Random_Number());
-        Store_U32_LE(prefix + word_len, sTRNG.Get_Random_Number());
+    // chyba TRNG (nepripraveno, opakovane slovo) se nezkousi znovu: cely otevreni selze
+    for (uint32_t attempt = 0; attempt < Nonce_Prefix_Attempts && !found && trng_ok; attempt++) {
+        uint32_t first_word = 0;
+        uint32_t second_word = 0;
+        trng_ok = sTRNG.Get_Checked_Random_Number(first_word) && sTRNG.Get_Checked_Random_Number(second_word);
 
-        // nulovy prefix a prefix uz pouzity jinym zivym dekoratorem se odmitaji
-        found = !Is_All_Zero(prefix, Encrypted_Nonce_Prefix_Len) && !Is_Prefix_Live(prefix);
+        if (trng_ok) {
+            Store_U32_LE(prefix, first_word);
+            Store_U32_LE(prefix + word_len, second_word);
+
+            // nulovy prefix a dve stejna slova se odmitaji, zkusi se dalsi pokus
+            found = !Is_All_Zero(prefix, Encrypted_Nonce_Prefix_Len) && (first_word != second_word);
+        }
     }
 
     sTRNG.Close();

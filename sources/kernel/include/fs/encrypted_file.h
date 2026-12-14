@@ -8,9 +8,20 @@
 constexpr uint32_t Encrypted_Nonce_Prefix_Len = 8;
 
 /**
+ * @brief Rezie zaznamu: kolik bajtu sifra pridava k plaintextu (hlavicka + nonce + tag)
+ * @param info Informace o sifre (IRecord_Cipher::Info())
+ * @return Pocet bajtu navic na drate (XOR: 20)
+ */
+inline uint32_t Encrypted_Overhead_Len(const TCipher_Info& info) {
+    return info.header_len + info.nonce_len + info.tag_len;
+}
+
+/**
  * @brief Dekorator otevreneho souboru: zapisy sifruje a cteni desifruje pres IRecord_Cipher
  *
  * - Jeden zapis aplikace = jeden nezavisly zaznam na kanalu (zadne deleni, zadne tiche useknuti).
+ * - Velikost #N v ceste sifrovaneho otevreni je plaintext; rezii k ni pridava CFilesystem::Open.
+ *   Zapis je omezen na mMax_Plain = min(max_plain, kapacita - rezie), takze zaznam se do kanalu vejde.
  * - Cteni vrati plaintext. Kdyz se zaznam nevejde do bufferu aplikace, zbytek zustane v mPlain_Buf
  *   pro dalsi cteni.
  * - Chyba cteni (Auth_Failed, Replay, ...) se da zjistit pres ioctl(NIOCtl_Operation::Get_Last_Error).
@@ -43,18 +54,16 @@ class CEncrypted_File final : public IFile {
         uint32_t mPlain_Len = 0;
         uint32_t mPlain_Pos = 0;
 
+        // nejvetsi plaintext jednoho zapisu: min(max_plain, kapacita kanalu - rezie); nastavuje se v Create
+        uint32_t mMax_Plain = 0;
+
         // posledni chyba operace (dotaz pres ioctl Get_Last_Error)
         NEncrypted_File_Error mLast_Error = NEncrypted_File_Error::Ok;
 
-        // prefix nonce teto instance; musi byt unikatni mezi vsemi zivymi dekoratory
+        // nahodny prefix nonce teto instance (z TRNG, nastavuje se v Create)
         uint8_t mNonce_Prefix[Encrypted_Nonce_Prefix_Len] = {};
-        // dalsi zivy dekorator v seznamu prefixu
-        CEncrypted_File* mNext_Live = nullptr;
         // ochrana proti opakovanemu Close()
         bool mClosed = false;
-
-        // seznam zivych dekoratoru (kvuli kontrole unikatnich prefixu); meni se jen v Create a Close
-        static CEncrypted_File* sLive_Head;
 
     private:
         /**
@@ -112,16 +121,11 @@ class CEncrypted_File final : public IFile {
          */
         void Free_Resources();
 
-        // prida dekorator do seznamu zivych prefixu
-        static void Live_Add(CEncrypted_File* file);
-        // odebere dekorator ze seznamu zivych prefixu (kdyz tam neni, nic se nestane)
-        static void Live_Remove(CEncrypted_File* file);
-        // je prefix uz pouzity nejakym zivym dekoratorem?
-        static bool Is_Prefix_Live(const uint8_t* prefix);
         /**
          * @brief Vygeneruje nahodny nonce prefix z TRNG (TRNG se otevre jen na dobu generovani)
          * @param prefix Vystup, Encrypted_Nonce_Prefix_Len bajtu
-         * @return true pokud se najde prefix, ktery neni nulovy a neni pouzity; false po vycerpani pokusu
+         * @return true pokud se najde prefix, ktery neni nulovy a jehoz dve slova nejsou shodna;
+         *         false po vycerpani pokusu nebo pri chybe TRNG (Get_Checked_Random_Number)
          */
         static bool Generate_Nonce_Prefix(uint8_t* prefix);
 
@@ -129,8 +133,9 @@ class CEncrypted_File final : public IFile {
         /**
          * @brief Vytvori dekorator nad otevrenym souborem
          *
-         * Overi typ (jen Broadcast) a kapacitu kanalu, alokuje kontext a buffery, vygeneruje prefix nonce
-         * a inicializuje kontext klicem. Pri chybe uvolni vse, co vytvoril, a raw soubor NECHA volajicimu.
+         * Overi typ (jen Broadcast) a kapacitu kanalu (musi byt vetsi nez rezie zaznamu), alokuje kontext
+         * a buffery, vygeneruje prefix nonce a inicializuje kontext klicem. Pri chybe uvolni vse, co vytvoril,
+         * a raw soubor NECHA volajicimu.
          *
          * @param raw Otevreny vnitrni soubor (jeho vlastnictvi prechazi na dekorator pri uspechu)
          * @param mode Rezim otevreni
@@ -143,7 +148,7 @@ class CEncrypted_File final : public IFile {
         /**
          * @brief Zasifruje data do jednoho zaznamu a zapise ho do vnitrniho souboru
          * @param buffer Plaintext v pameti aplikace (overeny rozsah)
-         * @param num Delka plaintextu; 0 nic nezapise a nespotrebuje nonce; nesmi presahnout max_plain
+         * @param num Delka plaintextu; 0 nic nezapise a nespotrebuje nonce; nesmi presahnout mMax_Plain (Too_Long)
          * @return num pri uspechu, jinak 0 (chyba v Get_Last_Error)
          */
         uint32_t Write(const char* buffer, uint32_t num) override;

@@ -333,13 +333,6 @@ void CProcess_Manager::Handle_Process_SWI(NSWI_Process_Service svc_idx, uint32_t
     }
 }
 
-// Zkopiruje bajty z pameti uzivatele do jadra; rozsah musi byt uz overeny (Is_User_Range), bajty se kopiruji jeden po druhem kvuli zarovnani
-static void Copy_From_User(const uint8_t* user_src, uint8_t* kernel_dst, uint32_t len) {
-    for (uint32_t i = 0; i < len; i++) {
-        kernel_dst[i] = user_src[i];
-    }
-}
-
 // Zkopiruje retezec (cestu) z pameti uzivatele do jadra; kazdy bajt se overi, ukoncovaci nula musi byt v prvnich max_len bajtech
 static bool Copy_User_Path(uint32_t user_path, char* path, uint32_t max_len) {
     for (uint32_t i = 0; i < max_len; i++) {
@@ -374,8 +367,9 @@ static bool Copy_And_Validate_Encryption_Params(uint32_t user_params, TEncryptio
         return false;
     }
 
+    // rozsah uzivatele je overen vyse (Is_User_Range), takze memcpy cte jen z overene pameti
     TEncryption_Params params;
-    Copy_From_User(reinterpret_cast<const uint8_t*>(user_params), reinterpret_cast<uint8_t*>(&params), sizeof(TEncryption_Params));
+    memcpy(reinterpret_cast<const void*>(user_params), &params, sizeof(TEncryption_Params));
 
     if (params.mode == NEncryption_Mode::None) {
         return true;
@@ -397,7 +391,7 @@ static bool Copy_And_Validate_Encryption_Params(uint32_t user_params, TEncryptio
 
     request.suite = params.suite;
     request.key_len = params.key_len;
-    Copy_From_User(params.key, request.key, params.key_len);
+    memcpy(params.key, request.key, params.key_len);
 
     encrypted = true;
     return true;

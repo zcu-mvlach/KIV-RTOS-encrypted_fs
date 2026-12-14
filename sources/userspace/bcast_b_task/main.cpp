@@ -9,12 +9,12 @@
  * Kazdy krok loguje PRED akci, aby poradi radku na UARTu odpovidalo poradi udalosti:
  *   "B recv <payload>" po precteni, "B send <tick>" pred zapisem do b2a.
  * Kanaly a2b, b2a a rec jsou sifrovane (sifra XOR).
- * Kapacita kanalu (#96) je shodna s ostatnimi tasky; pri existujicim kanalu se ignoruje.
+ * Kapacita kanalu (#64 B plaintextu, rezie XOR se pricte) je shodna s ostatnimi tasky; pri existujicim kanalu se ignoruje.
  **/
 
-constexpr const char* A2B_Path = "SYS:bcast/a2b#96";
-constexpr const char* B2A_Path = "SYS:bcast/b2a#96";
-constexpr const char* Rec_Path = "SYS:bcast/rec#96";
+constexpr const char* A2B_Path = "SYS:bcast/a2b#64";
+constexpr const char* B2A_Path = "SYS:bcast/b2a#64";
+constexpr const char* Rec_Path = "SYS:bcast/rec#64";
 constexpr const char* B_Ok_Path = "SYS:bcast/b_ok#4";
 
 // demo klic (32 B) je jen v kodu a musi byt stejny jako u tasku A; XOR je nebezpecny testovaci algoritmus, NENI to bezpecne sifrovani

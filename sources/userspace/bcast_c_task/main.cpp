@@ -9,10 +9,10 @@
  * surove bajty a zaloguje jeho delku a 8 bajtu zasifrovanych dat (od bajtu 16, za hlavickou a nonce)
  * v hex tvaru, takze plaintext nikdy nevidi.
  * Poradi v kole: nejdriv precte zaznam, pak ceka na token b_ok od B, zaloguje radek a preda token c_ok tasku D.
- * Kapacita kanalu (#96) je shodna s ostatnimi tasky; pri existujicim kanalu se ignoruje.
+ * Kapacita kanalu (#84 = 64 B plaintext + 20 B XOR overhead) je shodna s ostatnimi tasky; pri existujicim kanalu se ignoruje.
  **/
 
-constexpr const char* Rec_Path = "SYS:bcast/rec#96";
+constexpr const char* Rec_Path = "SYS:bcast/rec#84";
 constexpr const char* B_Ok_Path = "SYS:bcast/b_ok#4";
 constexpr const char* C_Ok_Path = "SYS:bcast/c_ok#4";
 
@@ -34,7 +34,7 @@ constexpr uint32_t Rounds_Per_Test = 4;
 constexpr uint32_t Token_Len = 1;
 constexpr char Token_Byte = 'c';
 
-// kapacita kanalu (#96) je nejvetsi zaznam, takze cely zaznam precteme jednim ctenim
+// kapacita kanalu (#84) je nejvetsi zaznam; buffer je vetsi, takze cely zaznam precteme jednim ctenim
 constexpr uint32_t Raw_Buf_Len = 96;
 
 // zaznam je hlavicka (Record_Header_Len) + nonce (12 B) + zasifrovana data; loguje se zacatek dat

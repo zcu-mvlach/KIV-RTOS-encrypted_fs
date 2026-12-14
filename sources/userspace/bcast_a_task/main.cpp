@@ -8,12 +8,12 @@
  * Test 2: posila jeden zaznam do kanalu rec a ceka na token d_ok od tasku D. Dalsi zaznam posle
  *   az po tokenu, takze B, C i D zaznam uz precetly a nic se neprepise.
  * Po obou testech zaloguje hlavicku konce a skonci. Kanaly a2b, b2a a rec jsou sifrovane (sifra XOR).
- * Kapacita kanalu (#96) je shodna s ostatnimi tasky; pri existujicim kanalu se ignoruje.
+ * Kapacita kanalu (#64 B plaintextu, rezie XOR se pricte) je shodna s ostatnimi tasky; pri existujicim kanalu se ignoruje.
  **/
 
-constexpr const char* A2B_Path = "SYS:bcast/a2b#96";
-constexpr const char* B2A_Path = "SYS:bcast/b2a#96";
-constexpr const char* Rec_Path = "SYS:bcast/rec#96";
+constexpr const char* A2B_Path = "SYS:bcast/a2b#64";
+constexpr const char* B2A_Path = "SYS:bcast/b2a#64";
+constexpr const char* Rec_Path = "SYS:bcast/rec#64";
 constexpr const char* D_Ok_Path = "SYS:bcast/d_ok#4";
 
 // demo klic (32 B) je jen v kodu a musi byt stejny jako u tasku B; XOR je nebezpecny testovaci algoritmus, NENI to bezpecne sifrovani
@@ -85,7 +85,7 @@ static void log_message(uint32_t log_pipe, const char* prefix, const char* text)
 
 /**
  * Zapise hlavicku do log pipe po kouscich, aby se vesla do kapacity zapisu (Log_Max_Len).
- * Kousky jdou za sebou bez prerusení, protoze jediny zapisujici task v tu dobu je A.
+ * Kousky jdou za sebou bez preruseni, protoze jediny zapisujici task v tu dobu je A.
  * Posledni kousek nese '\n', takze logger spoji kousky do jednoho radku.
  *
  * @param log_pipe deskriptor pipe pro log.
