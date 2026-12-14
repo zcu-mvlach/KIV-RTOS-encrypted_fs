@@ -9,12 +9,15 @@
  * surove bajty a zaloguje jeho delku a 8 bajtu zasifrovanych dat (od bajtu 16, za hlavickou a nonce)
  * v hex tvaru, takze plaintext nikdy nevidi.
  * Poradi v kole: nejdriv precte zaznam, pak ceka na token b_ok od B, zaloguje radek a preda token c_ok tasku D.
+ * Test 3 (po testu 2): kazdy zaznam z rec zkopiruje beze zmeny (raw zapis) do kanalu fwd a zaloguje "C copy <delka hex>".
+ *   Zaznam je zasifrovany pro rec, takze B ho v fwd nesmi prijmout.
  * Kapacita kanalu (#84 = 64 B plaintext + 20 B XOR overhead) je shodna s ostatnimi tasky; pri existujicim kanalu se ignoruje.
  **/
 
 constexpr const char* Rec_Path = "SYS:bcast/rec#84";
 constexpr const char* B_Ok_Path = "SYS:bcast/b_ok#4";
 constexpr const char* C_Ok_Path = "SYS:bcast/c_ok#4";
+constexpr const char* Fwd_Path = "SYS:bcast/fwd#84";
 
 constexpr const char* Log_Pipe_Name = "log";
 constexpr uint32_t Log_Pipe_Size = 32;
@@ -25,6 +28,7 @@ constexpr char Log_Line_End = '\n';
 
 // prefixy radku logu ve tvaru "<task> <druh> "; druh ma vzdy 4 znaky
 constexpr const char* Log_Prefix_C_Raw = "C raw ";
+constexpr const char* Log_Prefix_C_Copy = "C copy ";
 constexpr const char* Log_Open_Fail = "C open fail";
 
 // kazdy test ma presne tolik kol, pak se task ukonci
@@ -109,14 +113,30 @@ static void log_raw_record(uint32_t log_pipe, const char* data, uint32_t len) {
     log_message(log_pipe, Log_Prefix_C_Raw, text);
 }
 
+/**
+ * Zaloguje delku zkopirovaneho zaznamu (hex) jako "C copy <delka>".
+ *
+ * @param log_pipe deskriptor pipe pro log.
+ * @param len delka zaznamu v bajtech.
+ * @return void.
+ **/
+static void log_copy(uint32_t log_pipe, uint32_t len) {
+    // hex delka bez vedoucich nul; vejde se i s prefixem do Log_Max_Len
+    char len_text[Log_Max_Len];
+    itoa(len, len_text, Hex_Base);
+
+    log_message(log_pipe, Log_Prefix_C_Copy, len_text);
+}
+
 int main(int argc, char** argv) {
     uint32_t rec = open(Rec_Path, NFile_Open_Mode::Read_Only);
     uint32_t b_ok = open(B_Ok_Path, NFile_Open_Mode::Read_Only);
     uint32_t c_ok = open(C_Ok_Path, NFile_Open_Mode::Write_Only);
+    uint32_t fwd = open(Fwd_Path, NFile_Open_Mode::Write_Only);
     uint32_t log_pipe = pipe(Log_Pipe_Name, Log_Pipe_Size);
 
     // bez kanalu nema task smysl; chybu zalogujeme a task skonci (soubory se zavrou pri terminate)
-    if (rec == Invalid_Handle || b_ok == Invalid_Handle || c_ok == Invalid_Handle) {
+    if (rec == Invalid_Handle || b_ok == Invalid_Handle || c_ok == Invalid_Handle || fwd == Invalid_Handle) {
         log_message(log_pipe, Log_Open_Fail, "");
         return 1;
     }
@@ -135,6 +155,14 @@ int main(int argc, char** argv) {
         log_raw_record(log_pipe, raw_buf, raw_len);
 
         write(c_ok, &token, Token_Len);
+    }
+
+    // test 3: kazdy zaznam z rec posleme beze zmeny do fwd; zapisujeme presne raw_len bajtu
+    for (uint32_t round_no = 0; round_no < Rounds_Per_Test; round_no++) {
+        const uint32_t raw_len = read(rec, raw_buf, Raw_Buf_Len);
+
+        log_copy(log_pipe, raw_len);
+        write(fwd, raw_buf, raw_len);
     }
 
     return 0;

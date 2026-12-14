@@ -6,9 +6,11 @@
  *
  * Test 1: ceka na zpravu v kanalu a2b, precte ji a posle svuj tick (hex text) do kanalu b2a.
  * Test 2: ceka na zaznam v kanalu rec, precte ho s klicem K, zaloguje ho a preda token b_ok tasku C.
+ * Test 3: cte kanal fwd s klicem K (zaznam, ktery C zkopiroval z rec, ma jiny AAD, takze selze autentizace).
+ *   Kazde kolo zaloguje "B fwd fail <duvod>" (nebo "B fwd recv <payload>", kdyby prosel) a preda token f_ok tasku A.
  * Kazdy krok loguje PRED akci, aby poradi radku na UARTu odpovidalo poradi udalosti:
  *   "B recv <payload>" po precteni, "B send <tick>" pred zapisem do b2a.
- * Kanaly a2b, b2a a rec jsou sifrovane (sifra XOR).
+ * Kanaly a2b, b2a, rec a fwd jsou sifrovane (sifra XOR).
  * Kapacita kanalu (#64 B plaintextu, rezie XOR se pricte) je shodna s ostatnimi tasky; pri existujicim kanalu se ignoruje.
  **/
 
@@ -16,6 +18,8 @@ constexpr const char* A2B_Path = "SYS:bcast/a2b#64";
 constexpr const char* B2A_Path = "SYS:bcast/b2a#64";
 constexpr const char* Rec_Path = "SYS:bcast/rec#64";
 constexpr const char* B_Ok_Path = "SYS:bcast/b_ok#4";
+constexpr const char* Fwd_Path = "SYS:bcast/fwd#64";
+constexpr const char* F_Ok_Path = "SYS:bcast/f_ok#4";
 
 // demo klic (32 B) je jen v kodu a musi byt stejny jako u tasku A; XOR je nebezpecny testovaci algoritmus, NENI to bezpecne sifrovani
 constexpr uint8_t Demo_Key[Encryption_Max_Key_Len] = {
@@ -36,6 +40,8 @@ constexpr char Log_Line_End = '\n';
 // prefixy radku logu ve tvaru "<task> <druh> "; druh ma vzdy 4 znaky
 constexpr const char* Log_Prefix_B_Send = "B send ";
 constexpr const char* Log_Prefix_B_Recv = "B recv ";
+constexpr const char* Log_Prefix_B_Fwd_Recv = "B fwd recv ";
+constexpr const char* Log_Prefix_B_Fwd_Fail = "B fwd fail ";
 constexpr const char* Log_Open_Fail = "B open fail";
 
 // kazdy test ma presne tolik kol, pak se task ukonci
@@ -49,6 +55,13 @@ constexpr uint32_t Tick_Buf_Len = Tick_Text_Len + 1;
 // token pro C je jeden bajt; jeho obsah se nevyuziva
 constexpr uint32_t Token_Len = 1;
 constexpr char Token_Byte = 'k';
+
+// token pro A v testu 3 (jeden bajt, obsah se nevyuziva)
+constexpr char F_Ok_Token_Byte = 'f';
+
+// dekadicky zapis kodu chyby, ktery neni znamy (max 10 cislic + '\0')
+constexpr uint32_t Dec_Base = 10;
+constexpr uint32_t Error_Number_Buf_Len = 12;
 
 /**
  * Slozi zpravu z prefixu a textu a zapise ji jednim write do log pipe.
@@ -87,15 +100,47 @@ static uint32_t make_tick_text(char* tick_buf) {
     return strlen(tick_buf);
 }
 
+/**
+ * Zaloguje duvod neuspesneho cteni z fwd podle kodu z Get_Last_Error; neznamy kod se zaloguje jako cislo.
+ *
+ * @param log_pipe deskriptor pipe pro log.
+ * @param error_code kod chyby (hodnota NEncrypted_File_Error).
+ * @return void.
+ **/
+static void log_fwd_failure(uint32_t log_pipe, uint32_t error_code) {
+    char number_text[Error_Number_Buf_Len];
+    const char* reason = number_text;
+
+    switch (static_cast<NEncrypted_File_Error>(error_code)) {
+        case NEncrypted_File_Error::Auth_Failed:
+            reason = "auth";
+            break;
+        case NEncrypted_File_Error::Replay:
+            reason = "replay";
+            break;
+        case NEncrypted_File_Error::Bad_Format:
+            reason = "fmt";
+            break;
+        default:
+            itoa(error_code, number_text, Dec_Base);
+            break;
+    }
+
+    log_message(log_pipe, Log_Prefix_B_Fwd_Fail, reason);
+}
+
 int main(int argc, char** argv) {
     uint32_t a2b = open(A2B_Path, NFile_Open_Mode::Read_Only, &Demo_Encryption);
     uint32_t b2a = open(B2A_Path, NFile_Open_Mode::Write_Only, &Demo_Encryption);
     uint32_t rec = open(Rec_Path, NFile_Open_Mode::Read_Only, &Demo_Encryption);
     uint32_t b_ok = open(B_Ok_Path, NFile_Open_Mode::Write_Only);
+    uint32_t fwd = open(Fwd_Path, NFile_Open_Mode::Read_Only, &Demo_Encryption);
+    uint32_t f_ok = open(F_Ok_Path, NFile_Open_Mode::Write_Only);
     uint32_t log_pipe = pipe(Log_Pipe_Name, Log_Pipe_Size);
 
     // bez kanalu nema task smysl; chybu zalogujeme a task skonci (soubory se zavrou pri terminate)
-    if (a2b == Invalid_Handle || b2a == Invalid_Handle || rec == Invalid_Handle || b_ok == Invalid_Handle) {
+    if (a2b == Invalid_Handle || b2a == Invalid_Handle || rec == Invalid_Handle || b_ok == Invalid_Handle ||
+        fwd == Invalid_Handle || f_ok == Invalid_Handle) {
         log_message(log_pipe, Log_Open_Fail, "");
         return 1;
     }
@@ -130,6 +175,25 @@ int main(int argc, char** argv) {
         log_message(log_pipe, Log_Prefix_B_Recv, payload_buf);
 
         write(b_ok, &token, Token_Len);
+    }
+
+    // test 3: zaznam z fwd nesmi projit (AAD kanalu rec); kazdy pokus zalogujeme a pak dame token f_ok tasku A
+    const char f_token = F_Ok_Token_Byte;
+    for (uint32_t round_no = 0; round_no < Rounds_Per_Test; round_no++) {
+        const uint32_t payload_len = read(fwd, payload_buf, Tick_Text_Len);
+
+        // 0 = zaznam nesel desifrovat; duvod ctime hned po cteni (stejne jako u tasku D)
+        uint32_t error_code = 0;
+        if (payload_len == 0) {
+            ioctl(fwd, NIOCtl_Operation::Get_Last_Error, &error_code);
+            log_fwd_failure(log_pipe, error_code);
+        } else {
+            // prijaty plaintext z fwd je selhani testu (AAD mel zabranit); logujeme ho jako upozorneni
+            payload_buf[payload_len] = '\0';
+            log_message(log_pipe, Log_Prefix_B_Fwd_Recv, payload_buf);
+        }
+
+        write(f_ok, &f_token, Token_Len);
     }
 
     return 0;

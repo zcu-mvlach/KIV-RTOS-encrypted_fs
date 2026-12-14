@@ -5,6 +5,7 @@
 #include <memory/kernel_heap.h>
 #include <memory/memmap.h>
 #include <process/broadcast_channel.h>
+#include <stdstring.h>
 
 namespace {
     // kolik pokusu na vygenerovani unikatniho prefixu nonce
@@ -47,8 +48,14 @@ CEncrypted_File::CEncrypted_File(IFile* inner, NFile_Open_Mode mode, const IReco
     //
 }
 
-IFile* CEncrypted_File::Create(IFile* raw, NFile_Open_Mode mode, const IRecord_Cipher* cipher, const TEncryption_Request& req) {
+IFile* CEncrypted_File::Create(IFile* raw, NFile_Open_Mode mode, const IRecord_Cipher* cipher, const TEncryption_Request& req,
+                               const char* channel_id, uint32_t channel_id_len) {
     if (!raw || !cipher) {
+        return nullptr;
+    }
+
+    // AAD musi byt neprazdne a vejit se do cesty; jinak by se zaznamy nedaly svazat s kanalem
+    if (!channel_id || channel_id_len == 0 || channel_id_len > MaxPathLength) {
         return nullptr;
     }
 
@@ -89,8 +96,15 @@ IFile* CEncrypted_File::Create(IFile* raw, NFile_Open_Mode mode, const IRecord_C
     file->mRec_Buf = static_cast<uint8_t*>(sKernelMem.Alloc(Max_Record_Len(info)));
     file->mPlain_Buf = static_cast<uint8_t*>(sKernelMem.Alloc(info.max_plain));
 
+    // AAD si kopirujeme do vlastni pameti; chybejici alokace se odchyti spolecnou kontrolou buffers_ok
+    file->mAad = static_cast<uint8_t*>(sKernelMem.Alloc(channel_id_len));
+    if (file->mAad) {
+        memcpy(channel_id, file->mAad, channel_id_len);
+        file->mAad_Len = channel_id_len;
+    }
+
     // kazdy krok je az po predchozim, takze pri chybe se pouzije jen to, co uspelo
-    const bool buffers_ok = file->mCtx && file->mRec_Buf && file->mPlain_Buf;
+    const bool buffers_ok = file->mCtx && file->mRec_Buf && file->mPlain_Buf && file->mAad;
     const bool prefix_ok = buffers_ok && Generate_Nonce_Prefix(file->mNonce_Prefix);
     const bool context_ok = prefix_ok &&
         cipher->Init_Context(file->mCtx, req.key, req.key_len, file->mNonce_Prefix) == NCipher_Result::Ok;
@@ -132,7 +146,7 @@ uint32_t CEncrypted_File::Write(const char* buffer, uint32_t num) {
     // zaznam se sifruje rovnou z pameti aplikace; jeji rozsah je overeny a aplikace je v SWI zablokovana
     const uint8_t* plain = reinterpret_cast<const uint8_t*>(buffer);
     uint32_t rec_len = 0;
-    const NCipher_Result result = mCipher->Encrypt(mCtx, nullptr, 0, plain, num, mRec_Buf, rec_len);
+    const NCipher_Result result = mCipher->Encrypt(mCtx, mAad, mAad_Len, plain, num, mRec_Buf, rec_len);
     if (result != NCipher_Result::Ok) {
         Set_Last_Error(Map_Cipher_Result(result));
         return 0;
@@ -184,7 +198,7 @@ bool CEncrypted_File::Receive_Record() {
     const uint32_t rec_len = mInner->Read(reinterpret_cast<char*>(mRec_Buf), Max_Record_Len(info));
 
     uint32_t plain_len = 0;
-    const NCipher_Result result = mCipher->Decrypt(mCtx, nullptr, 0, mRec_Buf, rec_len, mPlain_Buf, plain_len);
+    const NCipher_Result result = mCipher->Decrypt(mCtx, mAad, mAad_Len, mRec_Buf, rec_len, mPlain_Buf, plain_len);
     if (result != NCipher_Result::Ok) {
         // pri jakekoli chybe nesmi aplikace dostat zadny (ani castecny) plaintext
         Discard_Buffered_Plain();
@@ -256,6 +270,14 @@ void CEncrypted_File::Free_Resources() {
         Discard_Buffered_Plain();
         sKernelMem.Free(mPlain_Buf);
         mPlain_Buf = nullptr;
+    }
+
+    // AAD neni tajny, ale vynulujeme ho stejne; ukazatel se nuluje, takze druhe volani nic neuvolni
+    if (mAad) {
+        Secure_Zero(mAad, mAad_Len);
+        sKernelMem.Free(mAad);
+        mAad = nullptr;
+        mAad_Len = 0;
     }
 }
 

@@ -29,6 +29,30 @@ namespace {
         return path_len;
     }
 
+    // delka cesty po ukoncovaci nulu; kdyz nula neni v prvnich MaxPathLength bajtech, vrati MaxPathLength
+    uint32_t Bounded_Path_Len(const char* path) {
+        uint32_t path_len = 0;
+        while (path_len < MaxPathLength && path[path_len] != '\0') {
+            path_len++;
+        }
+
+        return path_len;
+    }
+
+    /**
+     * @brief Delka identifikatoru kanalu, ktery se pouzije jako AAD: cesta az k '#' (bez velikosti), jinak cela cesta
+     *
+     * Vola se s puvodni cestou (pred Expand_Size_Suffix). Expand_Size_Suffix uz odmitl '#' mimo posledni segment,
+     * takze prvni '#' je v poslednim segmentu.
+     *
+     * @param path Cesta zkopirovana do jadra (ukoncena '\0')
+     * @return Pocet bajtu identifikatoru (0 az MaxPathLength)
+     */
+    uint32_t Channel_Id_Len(const char* path) {
+        const uint32_t path_len = Bounded_Path_Len(path);
+        return Find_First_Hash(path, path_len);
+    }
+
     // index prvniho znaku posledniho segmentu cesty (za poslednim ':' nebo '/')
     uint32_t Find_Last_Segment_Start(const char* path, uint32_t path_len) {
         uint32_t start = 0;
@@ -67,12 +91,8 @@ namespace {
      * @return true pokud je out pouzitelna cesta; false pri chybe (nic se neotevira)
      */
     bool Expand_Size_Suffix(const char* path, uint32_t overhead, char* out) {
-        // delku bereme jen do MaxPathLength; bez ukoncovaci nuly v tom rozsahu cestu neumime bezpecne cist
-        uint32_t path_len = 0;
-        while (path_len < MaxPathLength && path[path_len] != '\0') {
-            path_len++;
-        }
-
+        // bez ukoncovaci nuly v MaxPathLength bajtech cestu neumime bezpecne cist
+        const uint32_t path_len = Bounded_Path_Len(path);
         if (path_len >= MaxPathLength) {
             return false;
         }
@@ -285,7 +305,8 @@ IFile* CFilesystem::Open(const char* path, NFile_Open_Mode mode, const TEncrypti
     }
 
     // typ a kapacita kanalu se overuji az po otevreni (driver je tedy otevren, i kdyz se nakonec odmitne)
-    IFile* encrypted = CEncrypted_File::Create(raw, mode, cipher, *enc);
+    // AAD je identifikator kanalu z PUVODNI cesty (bez #N), takze vsichni otevirajici kanal pouzivaji stejny AAD
+    IFile* encrypted = CEncrypted_File::Create(raw, mode, cipher, *enc, path, Channel_Id_Len(path));
     if (!encrypted) {
         // raw soubor patri nam, takze ho uvolnime stejnou cestou jako pri bezne zavreni
         Release_Opened_File(raw);

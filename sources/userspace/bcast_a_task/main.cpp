@@ -7,7 +7,9 @@
  * Test 1: posila tick (hex text) do kanalu a2b a ceka na odpoved z kanalu b2a (A <-> B, stejny klic).
  * Test 2: posila jeden zaznam do kanalu rec a ceka na token d_ok od tasku D. Dalsi zaznam posle
  *   az po tokenu, takze B, C i D zaznam uz precetly a nic se neprepise.
- * Po obou testech zaloguje hlavicku konce a skonci. Kanaly a2b, b2a a rec jsou sifrovane (sifra XOR).
+ * Test 3: posila zaznamy do kanalu rec jako test 2, ale ceka na token f_ok od tasku B. C mezitim zkopiruje
+ *   zaznam do kanalu fwd a B ho nesmi prijmout (AAD je jiny kanal, takze autentizace selze).
+ * Po vsech tech testech zaloguje hlavicku konce a skonci. Kanaly a2b, b2a a rec jsou sifrovane (sifra XOR).
  * Kapacita kanalu (#64 B plaintextu, rezie XOR se pricte) je shodna s ostatnimi tasky; pri existujicim kanalu se ignoruje.
  **/
 
@@ -15,6 +17,7 @@ constexpr const char* A2B_Path = "SYS:bcast/a2b#64";
 constexpr const char* B2A_Path = "SYS:bcast/b2a#64";
 constexpr const char* Rec_Path = "SYS:bcast/rec#64";
 constexpr const char* D_Ok_Path = "SYS:bcast/d_ok#4";
+constexpr const char* F_Ok_Path = "SYS:bcast/f_ok#4";
 
 // demo klic (32 B) je jen v kodu a musi byt stejny jako u tasku B; XOR je nebezpecny testovaci algoritmus, NENI to bezpecne sifrovani
 constexpr uint8_t Demo_Key[Encryption_Max_Key_Len] = {
@@ -44,6 +47,7 @@ constexpr const char* Log_Open_Fail = "A open fail";
 constexpr const char* Header_Demo_Begin = "----- Broadcast demo -----";
 constexpr const char* Header_Test_1 = "----- Test 1: A <-> B, same key -----";
 constexpr const char* Header_Test_2 = "----- Test 2: B key, C no key, D wrong key -----";
+constexpr const char* Header_Test_3 = "----- Test 3: C copies rec record to fwd -----";
 constexpr const char* Header_Demo_End = "----- Broadcast demo done -----";
 
 // kazdy test ma presne tolik kol, pak se task ukonci
@@ -131,10 +135,11 @@ int main(int argc, char** argv) {
     uint32_t b2a = open(B2A_Path, NFile_Open_Mode::Read_Only, &Demo_Encryption);
     uint32_t rec = open(Rec_Path, NFile_Open_Mode::Write_Only, &Demo_Encryption);
     uint32_t d_ok = open(D_Ok_Path, NFile_Open_Mode::Read_Only);
+    uint32_t f_ok = open(F_Ok_Path, NFile_Open_Mode::Read_Only);
     uint32_t log_pipe = pipe(Log_Pipe_Name, Log_Pipe_Size);
 
     // bez kanalu nema task smysl; chybu zalogujeme a task skonci (soubory se zavrou pri terminate)
-    if (a2b == Invalid_Handle || b2a == Invalid_Handle || rec == Invalid_Handle || d_ok == Invalid_Handle) {
+    if (a2b == Invalid_Handle || b2a == Invalid_Handle || rec == Invalid_Handle || d_ok == Invalid_Handle || f_ok == Invalid_Handle) {
         log_message(log_pipe, Log_Open_Fail, "");
         return 1;
     }
@@ -169,6 +174,17 @@ int main(int argc, char** argv) {
 
         // blokujici cteni: D preda token az po svem zaznamu, takze tento read je jediny zapis na token v kole
         read(d_ok, token_buf, Token_Len);
+    }
+
+    // test 3: zaznam posleme do rec, C ho zkopiruje do fwd; dalsi zaznam az po tokenu f_ok od B (B uz zaznam zpracoval)
+    log_header(log_pipe, Header_Test_3);
+    for (uint32_t round_no = 0; round_no < Rounds_Per_Test; round_no++) {
+        const uint32_t tick_len = make_tick_text(tick_buf);
+        log_message(log_pipe, Log_Prefix_A_Send, tick_buf);
+        write(rec, tick_buf, tick_len);
+
+        // blokujici cteni: B preda token f_ok az po svem pokusu o cteni z fwd
+        read(f_ok, token_buf, Token_Len);
     }
 
     log_header(log_pipe, Header_Demo_End);

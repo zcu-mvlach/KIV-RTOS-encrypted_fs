@@ -22,6 +22,7 @@ inline uint32_t Encrypted_Overhead_Len(const TCipher_Info& info) {
  * - Jeden zapis aplikace = jeden nezavisly zaznam na kanalu (zadne deleni, zadne tiche useknuti).
  * - Velikost #N v ceste sifrovaneho otevreni je plaintext; rezii k ni pridava CFilesystem::Open.
  *   Zapis je omezen na mMax_Plain = min(max_plain, kapacita - rezie), takze zaznam se do kanalu vejde.
+ * - Kazdy zaznam ma AAD = identifikator kanalu (cesta bez #N), takze zaznam nejde zkopirovat do jineho kanalu.
  * - Cteni vrati plaintext. Kdyz se zaznam nevejde do bufferu aplikace, zbytek zustane v mPlain_Buf
  *   pro dalsi cteni.
  * - Chyba cteni (Auth_Failed, Replay, ...) se da zjistit pres ioctl(NIOCtl_Operation::Get_Last_Error).
@@ -62,6 +63,10 @@ class CEncrypted_File final : public IFile {
 
         // nahodny prefix nonce teto instance (z TRNG, nastavuje se v Create)
         uint8_t mNonce_Prefix[Encrypted_Nonce_Prefix_Len] = {};
+
+        // AAD sifry: identifikator kanalu (cesta bez velikosti #N); kopie v jadre, nastavuje se v Create
+        uint8_t* mAad = nullptr;
+        uint32_t mAad_Len = 0;
         // ochrana proti opakovanemu Close()
         bool mClosed = false;
 
@@ -141,9 +146,12 @@ class CEncrypted_File final : public IFile {
          * @param mode Rezim otevreni
          * @param cipher Sifra (sdilena instance z CCipher_Manager)
          * @param req Kopie klice v jadre; volajici ho po volani vynuluje
-         * @return Novy dekorator, nebo nullptr pri chybe
+         * @param channel_id Identifikator kanalu (cesta bez #N) v jadre; zkopiruje se jako AAD kazdeho zaznamu
+         * @param channel_id_len Delka identifikatoru: 1 az MaxPathLength bajtu
+         * @return Novy dekorator, nebo nullptr pri chybe (nebo pri neplatne delce identifikatoru)
          */
-        static IFile* Create(IFile* raw, NFile_Open_Mode mode, const IRecord_Cipher* cipher, const TEncryption_Request& req);
+        static IFile* Create(IFile* raw, NFile_Open_Mode mode, const IRecord_Cipher* cipher, const TEncryption_Request& req,
+                             const char* channel_id, uint32_t channel_id_len);
 
         /**
          * @brief Zasifruje data do jednoho zaznamu a zapise ho do vnitrniho souboru
