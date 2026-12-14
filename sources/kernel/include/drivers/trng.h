@@ -3,6 +3,7 @@
 #include <hal/peripherals.h>
 
 // True Random Number Generator driver
+// Registry (hal/peripherals.h, TRNG_Reg): Control (0) bit 0 = zapnuti, Status (1) bity 31:24 = pocet pripravenych slov, Data (2) = slovo
 class CTRNG {
     private:
         // baze pro registry
@@ -11,18 +12,44 @@ class CTRNG {
         // citac otevreni - 0 = zavreny, nenulove cislo = pocet otevreni; citac je to proto, ze muze byt pozadovan jak sdileny, tak exkluzivni pristup
         uint32_t mOpened;
 
+        // posledni slovo vracene Get_Checked_Random_Number (kontinualni test); platne jen pri mHas_Last_Word
+        uint32_t mLast_Word = 0;
+        bool mHas_Last_Word = false;
+
+        /**
+         * @brief Ceka, dokud TRNG nema pripravene slovo, nejvys TRNG_Wait_Attempts cteni stavoveho registru
+         * @return true pokud je slovo pripraveno, false pri vyprseni limitu
+         */
+        bool Wait_For_Ready();
+
+        // vypne generator a zahodi stav kontinualniho testu (dalsi slovo po zapnuti se s nicim nesrovnava)
+        void Power_Off();
+
     public:
         CTRNG(uint32_t trng_reg_base);
 
-        // otevre TRNG, volitelne pro exkluzivni pristup (aby nikdo jiny "nezral entropii")
+        /**
+         * @brief Otevre TRNG a pocka na zahozeni warmup slov (s limitem pokusu)
+         * @param exclusive true pro exkluzivni pristup
+         * @return true pokud je TRNG pripraven; false pri exkluzivnim konfliktu nebo pri vyprseni limitu (citac se vrati)
+         */
         bool Open(bool exclusive);
         // uzavre TRNG, pokud citac klesne na 0, vypne generovani uplne
         void Close();
         // je TRNG otevreny a spusteny?
         bool Is_Opened() const;
 
-        // precte nahodne cislo
+        // precte nahodne cislo bez kontroly (pouziva DEV:trng)
         uint32_t Get_Random_Number();
+
+        /**
+         * @brief Precte nahodne slovo s kontrolou: TRNG musi byt otevreny, slovo musi byt pripravene (omezene cekani)
+         *        a nesmi se shodovat s predchozim slovem z teto funkce (kontinualni test)
+         * @param out Vystup; pri chybe se nastavi na 0 a neni pouzitelny
+         * @return true pokud je slovo v out platne; false pri chybe
+         * @note Pouziva jen sifrovana vrstva; zalozeno na neoverenem chovani TRNG (viz trng.cpp)
+         */
+        bool Get_Checked_Random_Number(uint32_t& out);
 };
 
 extern CTRNG sTRNG;
