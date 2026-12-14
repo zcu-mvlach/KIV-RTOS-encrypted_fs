@@ -11,6 +11,10 @@ namespace {
     // kolik pokusu na vygenerovani unikatniho prefixu nonce
     constexpr uint32_t Nonce_Prefix_Attempts = 4;
 
+    // vrstva sifrovani drzi TRNG otevreny od prvniho uspesneho otevreni: warm-up tak probehne jen jednou
+    // a nezavira se. Exkluzivni otevreni DEV:trng pak selze, dokud ho vrstva drzi. Pri chybe se priste zkusi znovu.
+    bool sTRNG_Held = false;
+
     // nejvetsi zaznam na drate: hlavicka + nonce + plaintext + tag
     uint32_t Max_Record_Len(const TCipher_Info& info) {
         return info.header_len + info.nonce_len + info.max_plain + info.tag_len;
@@ -328,9 +332,12 @@ bool CEncrypted_File::Wait_Dequeue_Process(uint32_t pid) {
 }
 
 bool CEncrypted_File::Generate_Nonce_Prefix(uint8_t* prefix) {
-    // TRNG se otevira jen na dobu generovani; pri vyprseni warm-up limitu se nic negeneruje
-    if (!sTRNG.Open(false)) {
-        return false;
+    // TRNG se otevre sdileny pri prvni potrebe a dal zustava otevreny (viz sTRNG_Held); pri chybe otevreni se nic negeneruje
+    if (!sTRNG_Held) {
+        sTRNG_Held = sTRNG.Open(false);
+        if (!sTRNG_Held) {
+            return false;
+        }
     }
 
     // prefix ze dvou 32bitovych slov (8 B) v poradi little-endian
@@ -353,6 +360,5 @@ bool CEncrypted_File::Generate_Nonce_Prefix(uint8_t* prefix) {
         }
     }
 
-    sTRNG.Close();
     return found;
 }

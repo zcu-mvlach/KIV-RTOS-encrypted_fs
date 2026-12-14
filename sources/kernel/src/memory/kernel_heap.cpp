@@ -1,5 +1,15 @@
 #include <memory/kernel_heap.h>
 #include <memory/pages.h>
+#include <memory/memmap.h>
+
+namespace {
+    // zarovnani vracenych bloku (bajty); ARM1176 hlasi chybu na LDM/STM/LDRD/STRD nad nezarovnanou adresou
+    constexpr uint32_t Heap_Align = 8;
+
+    // hlavicka bloku musi mit 16 B, jinak se dalsi blok posune; stranka bez zbytku po odecteni hlavicky musi byt nasobek zarovnani
+    static_assert(sizeof(TKernel_Heap_Chunk_Header) == 16, "hlavicka haldy ma 16 B");
+    static_assert((mem::PageSize - sizeof(TKernel_Heap_Chunk_Header)) % Heap_Align == 0, "stranka po hlavicce musi byt nasobek zarovnani");
+}
 
 CKernel_Heap_Manager sKernelMem;
 
@@ -23,6 +33,10 @@ void* CKernel_Heap_Manager::Alloc(uint32_t size) {
     if (size > mem::PageSize - sizeof(TKernel_Heap_Chunk_Header)) {
         return nullptr;
     }
+
+    // zaokrouhleni nahoru na nasobek zarovnani: dalsi hlavicka (chunk + 16 + size) a vracene ukazatele zustanou zarovnane,
+    // licha velikost (napr. 13 B AAD) by jinak posunula dalsi objekty na nezarovnanou adresu; limit vyse je nasobek, takze nepretece
+    size = (size + Heap_Align - 1) & ~(Heap_Align - 1);
 
     if (!mFirst) {
         mFirst = Alloc_Next_Page();
@@ -77,13 +91,18 @@ void CKernel_Heap_Manager::Free(void* mem) {
     if (chunk->next && chunk->next->is_free) {
         chunk->size += chunk->next->size + sizeof(TKernel_Heap_Chunk_Header);   // zvetsit soucasny
         chunk->next = chunk->next->next;                                        // navazat nasledujici nasledujiciho jako dalsi
-        chunk->next->prev = chunk;                                              // nasledujicimu nastavit predchozi na sebe
+        // za poslednim blokem neni dalsi hlavicka, takze zapis pres nullptr nesmi nastat
+        if (chunk->next) {
+            chunk->next->prev = chunk;                                          // nasledujicimu nastavit predchozi na sebe
+        }
     }
 
     // pokud je predchozi blok volny, spojme predchozi a tento blok do jednoho
     if (chunk->prev && chunk->prev->is_free) {
         chunk->prev->size += chunk->size + sizeof(TKernel_Heap_Chunk_Header);
         chunk->prev->next = chunk->next;
-        chunk->next->prev = chunk->prev;
+        if (chunk->next) {
+            chunk->next->prev = chunk->prev;
+        }
     }
 }

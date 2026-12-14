@@ -17,10 +17,11 @@ class CTRNG {
         bool mHas_Last_Word = false;
 
         /**
-         * @brief Ceka, dokud TRNG nema pripravene slovo, nejvys TRNG_Wait_Attempts cteni stavoveho registru
+         * @brief Ceka, dokud TRNG nema pripravene slovo, nejvys attempt_limit cteni stavoveho registru
+         * @param attempt_limit Horni mez poctu cteni (warm-up nebo jedno slovo, viz konstanty v trng.cpp)
          * @return true pokud je slovo pripraveno, false pri vyprseni limitu
          */
-        bool Wait_For_Ready();
+        bool Wait_For_Ready(uint32_t attempt_limit);
 
         // vypne generator a zahodi stav kontinualniho testu (dalsi slovo po zapnuti se s nicim nesrovnava)
         void Power_Off();
@@ -29,9 +30,9 @@ class CTRNG {
         CTRNG(uint32_t trng_reg_base);
 
         /**
-         * @brief Otevre TRNG a pocka na zahozeni warmup slov (s limitem pokusu)
-         * @param exclusive true pro exkluzivni pristup
-         * @return true pokud je TRNG pripraven; false pri exkluzivnim konfliktu nebo pri vyprseni limitu (citac se vrati)
+         * @brief Otevre TRNG; prvni otevreni (citac 0 -> 1) ho zapne a ceka na warm-up, dalsi jen zvysi citac
+         * @param exclusive true pro exkluzivni pristup (selze, kdyz je TRNG uz otevreny)
+         * @return true pokud je TRNG pripraven; false pri exkluzivnim konfliktu nebo pri vyprseni warm-up limitu (citac se vrati)
          */
         bool Open(bool exclusive);
         // uzavre TRNG, pokud citac klesne na 0, vypne generovani uplne

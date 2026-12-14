@@ -6,9 +6,13 @@ CTRNG sTRNG(hal::TRNG_Base);
 // UNVERIFIED: zapis do Status jako pocet zahazovanych slov podle existujiciho ovladace, BCM2835 manual TRNG nepopisuje
 constexpr uint32_t TRNG_Warmup_Count = 0x40000;
 
-// horni mez poctu cteni stavoveho registru pri cekani na pripravene slovo (bez ni by cekani mohlo viset)
+// horni mez poctu cteni stavoveho registru pri cekani na warm-up po PRVNIM otevreni (zapnuti generatoru)
+// UNVERIFIED: odhad, neni z manualu; realny warm-up na hardwaru nemusi byt znam (emulator je pripraven hned)
+constexpr uint32_t TRNG_Warmup_Wait_Attempts = 0x4000000;
+
+// horni mez poctu cteni stavoveho registru pri cekani na JEDNO pripravene slovo (bez ni by cekani mohlo viset)
 // UNVERIFIED: hodnota neni z manualu, je to rozumna mez pro emulator i hardware
-constexpr uint32_t TRNG_Wait_Attempts = 0x100000;
+constexpr uint32_t TRNG_Word_Wait_Attempts = 0x100000;
 
 // Status[31:24] = pocet pripravenych slov (hal/peripherals.h, TRNG_Reg::Status)
 // UNVERIFIED: BCM2835 manual TRNG nepopisuje; cteni podle existujiciho ovladace a modelu v ZeroMate
@@ -27,20 +31,23 @@ bool CTRNG::Open(bool exclusive) {
         return false;
     }
 
+    // dalsi otevreni jen zvysi citac: generator uz bezi, takze se registry nemeni a nic se nepocka
+    if (mOpened > 0) {
+        mOpened++;
+        return true;
+    }
+
+    // prvni otevreni (citac 0 -> 1): nastavime a zapneme generator a pockame na warm-up
     mOpened++;
 
     mTrng_Regs[static_cast<uint32_t>(hal::TRNG_Reg::Status)] = TRNG_Warmup_Count;
     mTrng_Regs[static_cast<uint32_t>(hal::TRNG_Reg::Int_Mask)] |= 1;    // vypneme preruseni pro TRNG (zatim ho pouzivat nechceme)
     mTrng_Regs[static_cast<uint32_t>(hal::TRNG_Reg::Control)] |= 1;     // zapneme TRNG
 
-    // pockame, dokud TRNG nenageneruje warmup cisla (ty co zahazujeme); pri vyprseni limitu vratime citac zpet
-    if (!Wait_For_Ready()) {
+    // pockame, dokud TRNG nenageneruje warmup cisla (ty co zahazujeme); pri vyprseni limitu vratime citac na 0 a vypneme TRNG
+    if (!Wait_For_Ready(TRNG_Warmup_Wait_Attempts)) {
         mOpened--;
-
-        if (mOpened == 0) {
-            Power_Off();
-        }
-
+        Power_Off();
         return false;
     }
 
@@ -63,8 +70,8 @@ bool CTRNG::Is_Opened() const {
     return (mOpened > 0);
 }
 
-bool CTRNG::Wait_For_Ready() {
-    for (uint32_t attempt = 0; attempt < TRNG_Wait_Attempts; attempt++) {
+bool CTRNG::Wait_For_Ready(uint32_t attempt_limit) {
+    for (uint32_t attempt = 0; attempt < attempt_limit; attempt++) {
         const uint32_t ready_words = mTrng_Regs[static_cast<uint32_t>(hal::TRNG_Reg::Status)] >> TRNG_Ready_Shift;
 
         if (ready_words > 0) {
@@ -103,7 +110,7 @@ bool CTRNG::Get_Checked_Random_Number(uint32_t& out) {
     }
 
     // slovo se cte jen z pripraveneho TRNG, cekani je omezene
-    if (!Wait_For_Ready()) {
+    if (!Wait_For_Ready(TRNG_Word_Wait_Attempts)) {
         return false;
     }
 
