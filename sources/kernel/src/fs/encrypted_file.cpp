@@ -4,7 +4,6 @@
 #include <drivers/trng.h>
 #include <memory/kernel_heap.h>
 #include <memory/memmap.h>
-#include <process/broadcast_channel.h>
 #include <stdstring.h>
 
 namespace {
@@ -68,17 +67,12 @@ IFile* CEncrypted_File::Create(IFile* raw, NFile_Open_Mode mode, const IRecord_C
         return nullptr;
     }
 
-    // jen broadcast kanal: pipe a UART se odmitnou (zatim neimplementovano), kontrola typu je pred static_cast
-    if (raw->Get_File_Type() != NFile_Type_Major::Broadcast) {
-        return nullptr;
-    }
-
     const TCipher_Info& info = cipher->Info();
 
-    // kanal musi pojmout rezii zaznamu a aspon 1 B plaintextu; velikost #N uz v ceste obsahuje rezii (CFilesystem::Open)
+    // kanal musi pojmout rezii zaznamu a aspon 1 B plaintextu; soubor bez kapacity (Get_Capacity() == 0, napr. UART) se odmitne
+    // velikost #N uz v ceste obsahuje rezii (CFilesystem::Open)
     const uint32_t overhead = Encrypted_Overhead_Len(info);
-    const CBroadcast_Channel* channel = static_cast<const CBroadcast_Channel*>(raw);
-    const uint32_t capacity = channel->Get_Capacity();
+    const uint32_t capacity = raw->Get_Capacity();
     if (capacity <= overhead) {
         return nullptr;
     }
@@ -95,6 +89,8 @@ IFile* CEncrypted_File::Create(IFile* raw, NFile_Open_Mode mode, const IRecord_C
 
     CEncrypted_File* file = new (memory) CEncrypted_File(raw, mode, cipher);
     file->mMax_Plain = max_plain;
+    // zaznamy se ctou cele jen u zpravoveho kanalu (broadcast); u proudu (roura) se skladaji podle hlavicky
+    file->mStream = !raw->Preserves_Message_Boundaries();
 
     file->mCtx = sKernelMem.Alloc(info.context_size);
     file->mRec_Buf = static_cast<uint8_t*>(sKernelMem.Alloc(Max_Record_Len(info)));
@@ -168,6 +164,12 @@ uint32_t CEncrypted_File::Write(const char* buffer, uint32_t num) {
 }
 
 uint32_t CEncrypted_File::Read(char* buffer, uint32_t num) {
+    // rozbity proud nema zarovnani: zadna data uz nesmi odejit, dokud se handle znovu neotevre
+    if (mStream_Broken) {
+        Set_Last_Error(NEncrypted_File_Error::Bad_Format);
+        return 0;
+    }
+
     if (!Mode_Allows_Read()) {
         Set_Last_Error(NEncrypted_File_Error::Wrong_Mode);
         return 0;
@@ -198,14 +200,23 @@ uint32_t CEncrypted_File::Read(char* buffer, uint32_t num) {
 bool CEncrypted_File::Receive_Record() {
     const TCipher_Info& info = mCipher->Info();
 
-    // blokujici cteni: vrati az novou generaci zaznamu (raw zaznam se jeste neoveruje)
-    const uint32_t rec_len = mInner->Read(reinterpret_cast<char*>(mRec_Buf), Max_Record_Len(info));
+    uint32_t rec_len = 0;
+    if (mStream) {
+        // roura: zaznam se sklada z kusu podle hlavicky
+        if (!Read_Stream_Record(rec_len)) {
+            return false;
+        }
+    } else {
+        // broadcast: blokujici cteni vrati az novou generaci zpravy (raw zaznam se jeste neoveruje)
+        rec_len = mInner->Read(reinterpret_cast<char*>(mRec_Buf), Max_Record_Len(info));
+    }
 
     uint32_t plain_len = 0;
     const NCipher_Result result = mCipher->Decrypt(mCtx, mAad, mAad_Len, mRec_Buf, rec_len, mPlain_Buf, plain_len);
     if (result != NCipher_Result::Ok) {
-        // pri jakekoli chybe nesmi aplikace dostat zadny (ani castecny) plaintext
+        // pri jakekoli chybe nesmi aplikace dostat zadny (ani castecny) plaintext; zaznam se take vynuluje
         Discard_Buffered_Plain();
+        Secure_Zero(mRec_Buf, Max_Record_Len(info));
         Set_Last_Error(Map_Cipher_Result(result));
         return false;
     }
@@ -213,6 +224,66 @@ bool CEncrypted_File::Receive_Record() {
     mPlain_Len = plain_len;
     mPlain_Pos = 0;
     return true;
+}
+
+bool CEncrypted_File::Read_Stream_Record(uint32_t& rec_len) {
+    const TCipher_Info& info = mCipher->Info();
+    const uint32_t max_rec_len = Max_Record_Len(info);
+
+    // 1) hlavicka: bez ni neni znama hranice zaznamu
+    if (!Read_Exact(mRec_Buf, info.header_len)) {
+        return Fail_Stream(NEncrypted_File_Error::Io_Error);
+    }
+
+    // 2) celkova delka z hlavicky (TM2: Parse_Header); nad rozsah se odmitne, aby zapis nesel za mRec_Buf
+    uint32_t total_len = 0;
+    const NCipher_Result header_result = mCipher->Parse_Header(mRec_Buf, info.header_len, total_len);
+    if (header_result != NCipher_Result::Ok) {
+        return Fail_Stream(Map_Cipher_Result(header_result));
+    }
+
+    const bool total_in_range = (total_len > info.header_len) && (total_len <= max_rec_len);
+    if (!total_in_range) {
+        return Fail_Stream(NEncrypted_File_Error::Bad_Format);
+    }
+
+    // 3) zbytek zaznamu (nonce, data, tag); delka je aspon 1 a nejvys max_rec_len - header_len
+    const uint32_t body_len = total_len - info.header_len;
+    if (!Read_Exact(mRec_Buf + info.header_len, body_len)) {
+        return Fail_Stream(NEncrypted_File_Error::Io_Error);
+    }
+
+    rec_len = total_len;
+    return true;
+}
+
+bool CEncrypted_File::Read_Exact(uint8_t* dst, uint32_t len) {
+    // volajici zarucuje 1 <= len <= zbytek bufferu; kazdy pruchod dostane aspon 1 bajt, takze smycka skonci nejpozdeji po len pruchodech
+    uint32_t got = 0;
+    while (got < len) {
+        const uint32_t part = mInner->Read(reinterpret_cast<char*>(dst + got), len - got);
+
+        // 0 je chyba roury; vetsi kus nez zbyva by znamenal zapis za cil
+        const uint32_t remaining = len - got;
+        if (part == 0 || part > remaining) {
+            return false;
+        }
+
+        got += part;
+    }
+
+    return true;
+}
+
+bool CEncrypted_File::Fail_Stream(NEncrypted_File_Error error) {
+    // bez hranice zaznamu nelze dalsi kusy zarovnat, takze se proud oznaci jako rozbity
+    mStream_Broken = true;
+
+    // rozpracovany zaznam i plaintext z bufferu se vynuluji, nic z nich aplikace nedostane
+    Secure_Zero(mRec_Buf, Max_Record_Len(mCipher->Info()));
+    Discard_Buffered_Plain();
+    Set_Last_Error(error);
+    return false;
 }
 
 uint32_t CEncrypted_File::Copy_Buffered_Plain(char* buffer, uint32_t max_len) {
@@ -300,7 +371,8 @@ bool CEncrypted_File::IOCtl(NIOCtl_Operation op, void* ctlptr) {
 }
 
 bool CEncrypted_File::Wait(uint32_t count) {
-    if (Has_Buffered_Plain()) {
+    // rozbity proud je hned pripraveny: read vrati 0 s Bad_Format, takze cekani by nikdy nekoncilo
+    if (Has_Buffered_Plain() || mStream_Broken) {
         return true;
     }
 
@@ -308,7 +380,7 @@ bool CEncrypted_File::Wait(uint32_t count) {
 }
 
 bool CEncrypted_File::Try_Wait_All_Reserve(uint32_t count) {
-    if (Has_Buffered_Plain()) {
+    if (Has_Buffered_Plain() || mStream_Broken) {
         return true;
     }
 

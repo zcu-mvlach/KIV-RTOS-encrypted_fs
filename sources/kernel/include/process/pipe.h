@@ -23,7 +23,7 @@ class CPipe final : public IFile {
         void Reset(uint32_t size);
 
         // kapacita roury v bajtech; 0, kdyz roura neni alokovana
-        uint32_t Get_Capacity() const;
+        uint32_t Get_Capacity() const override;
 
         // rozhrani IFile
 

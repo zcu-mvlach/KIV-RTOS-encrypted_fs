@@ -30,7 +30,11 @@ class CBroadcast_Channel : public IFile {
         void Reset(uint32_t size);
 
         // kapacita kanalu v bajtech (mSize); meni se jen v Reset, takze je pevna, dokud je kanal drzen
-        uint32_t Get_Capacity() const { return mSize; }
+        // kapacita kanalu = nejvetsi zprava; jedno Read s dostatecnym bufferem vrati cele zpravy (viz Preserves_Message_Boundaries)
+        uint32_t Get_Capacity() const override { return mSize; }
+
+        // broadcast je zpravovy kanal: jedno Read vrati presne jeden Write, takze dekorator cte zaznamy cele
+        bool Preserves_Message_Boundaries() const override { return true; }
 
         virtual uint32_t Read(char *buffer, uint32_t len) override;
         virtual uint32_t Write(const char *buffer, uint32_t len) override;

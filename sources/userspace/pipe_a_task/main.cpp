@@ -2,20 +2,40 @@
 #include <stdfile.h>
 
 /**
- * Demo task A (sada pipe, plaintext)
+ * Demo task A (sada pipe)
  *
- * Test 1: posle tick (hex text) do roury p_ab a ceka na odpoved z roury p_ba (ping-pong s taskem B).
- * Test 2: okrajove pripady nad rourou p_ab: nulove cteni z p_ba vrati 0 a zapis vetsi nez kapacita vrati 0
- *   (oba bez tokenu). Pak posle 9 bajtu "HELLOPIPE", ktere B precte po trech bajtech, a ceka na jeden 1bajtovy
- *   token od B, ktery prijde az po jeho poslednim logu. Bajty z testu 1 v p_ba tak nemisi s tokenem.
- * Po vsech testech zaloguje hlavicku konce a skonci. Kazda roura ma jednoho ctenare (A cte p_ba, B cte p_ab).
- * Log jde pres rouru "log" (kapacita 32 B), kterou cte logger.
+ * Test 0: plaintext roury q_ab a q_ba: ping-pong (2 kola) a okrajove pripady, pak posle "HELLOPIPE" a ceka na 1bajtovy token od B.
+ * Test 1: sifrovany ping-pong pres roury p_ab (A -> B) a p_ba (B -> A), klic K.
+ * Test 2: posle zaznam do p_c (C ho cte surovy) a do p_d (D ma spatny klic); ceka na token t_d od D.
+ * Test 3: posle zaznam do p_c; C ho zkopiruje do p_fwd a B ho nesmi prijmout (AAD); ceka na token t_f od B.
+ * Kazda roura ma jednoho ctenare. A posila dalsi zaznam az po tokenu z predchoziho kola, takze roura nikdy nedrzi
+ * dva zaznamy najednou a zadne cteni nespoji dve zpravy. Po vsech testech zaloguje hlavicku konce a skonci.
+ * Sifrovane roury jsou otevreny s rezii (#64 -> #84 B); C cte p_c surove s #84, takze je to stejna roura.
  **/
 
-// roury jsou vytvareny pri prvnim open s kapacitou #16; kapacita se musi shodovat s Pipe_Capacity
-constexpr const char* A2B_Path = "SYS:pipe/p_ab#16";
-constexpr const char* B2A_Path = "SYS:pipe/p_ba#16";
-constexpr uint32_t Pipe_Capacity = 16;
+// plaintext roury pro test 0 (kapacita 16 B)
+constexpr const char* Q_AB_Path = "SYS:pipe/q_ab#16";
+constexpr const char* Q_BA_Path = "SYS:pipe/q_ba#16";
+constexpr uint32_t Plain_Pipe_Capacity = 16;
+
+// sifrovane roury (#64 je plaintext, roura ma 84 B)
+constexpr const char* P_AB_Path = "SYS:pipe/p_ab#64";
+constexpr const char* P_BA_Path = "SYS:pipe/p_ba#64";
+constexpr const char* P_D_Path = "SYS:pipe/p_d#64";
+constexpr const char* P_C_Path = "SYS:pipe/p_c#64";
+
+// tokeny od D a od B (1 B, #4)
+constexpr const char* T_D_Path = "SYS:pipe/t_d#4";
+constexpr const char* T_F_Path = "SYS:pipe/t_f#4";
+
+// demo klic (32 B) je jen v kodu a musi byt stejny jako u tasku B (D ma zamerne jiny); XOR je nebezpecny testovaci algoritmus, NENI to bezpecne sifrovani
+constexpr uint8_t Demo_Key[Encryption_Max_Key_Len] = {
+    0x5A, 0x13, 0xC7, 0x42, 0x9E, 0x08, 0xD1, 0x6B, 0x24, 0xF0, 0x3D, 0x87, 0x1C, 0xAE, 0x65, 0x90,
+    0x2F, 0xB4, 0x7A, 0xE3, 0x06, 0xDC, 0x58, 0x11, 0xC9, 0x73, 0x8E, 0x4D, 0xA2, 0x3B, 0xF6, 0x19,
+};
+
+// parametry sifrovaneho otevreni roury p_ab, p_ba, p_d a p_c
+constexpr TEncryption_Params Demo_Encryption = { NEncryption_Mode::Encrypted, NCipher_Suite::Xor, Demo_Key, Encryption_Max_Key_Len };
 
 constexpr const char* Log_Pipe_Name = "log";
 constexpr uint32_t Log_Pipe_Size = 32;
@@ -36,14 +56,17 @@ constexpr const char* Log_Open_Fail = "A open fail";
 
 // hlavicky sekci demo; delsi nez Log_Max_Len se zapisuji po kouscich (log_header)
 constexpr const char* Header_Demo_Begin = "----- Pipe demo -----";
-constexpr const char* Header_Test_1 = "----- Test 1: A <-> B ping-pong -----";
-constexpr const char* Header_Test_2 = "----- Test 2: edge cases -----";
+constexpr const char* Header_Test_0 = "----- Test 0: plain pipe -----";
+constexpr const char* Header_Test_1 = "----- Test 1: A <-> B, same key -----";
+constexpr const char* Header_Test_2 = "----- Test 2: C no key, D wrong key -----";
+constexpr const char* Header_Test_3 = "----- Test 3: C copies record into B's pipe -----";
 constexpr const char* Header_Demo_End = "----- Pipe demo done -----";
 
-// text pro test 2, ktery B precte po trech bajtech
+// text pro test 0, ktery B precte po trech bajtech
 constexpr const char* Edge_Payload = "HELLOPIPE";
 
-// kazdy test ma presne tolik kol, pak se task ukonci
+// test 0 ma 2 kola, testy 1 az 3 maji 4 kola
+constexpr uint32_t Plain_Rounds = 2;
 constexpr uint32_t Rounds_Per_Test = 4;
 
 // hex text 32bitoveho ticku ma max 8 znaku, odpoved od B je stejne dlouha
@@ -55,7 +78,7 @@ constexpr uint32_t Tick_Buf_Len = Tick_Text_Len + 1;
 constexpr uint32_t Dec_Base = 10;
 constexpr uint32_t Num_Buf_Len = 11;
 
-// token od B je jeden bajt; jeho obsah se nevyuziva
+// token je jeden bajt; jeho obsah se nevyuziva
 constexpr uint32_t Token_Len = 1;
 
 /**
@@ -139,12 +162,21 @@ static void make_number_text(uint32_t value, char* num_buf) {
 }
 
 int main(int argc, char** argv) {
-    uint32_t ab = open(A2B_Path, NFile_Open_Mode::Write_Only);
-    uint32_t ba = open(B2A_Path, NFile_Open_Mode::Read_Only);
+    uint32_t q_ab = open(Q_AB_Path, NFile_Open_Mode::Write_Only);
+    uint32_t q_ba = open(Q_BA_Path, NFile_Open_Mode::Read_Only);
+    uint32_t p_ab = open(P_AB_Path, NFile_Open_Mode::Write_Only, &Demo_Encryption);
+    uint32_t p_ba = open(P_BA_Path, NFile_Open_Mode::Read_Only, &Demo_Encryption);
+    uint32_t p_d = open(P_D_Path, NFile_Open_Mode::Write_Only, &Demo_Encryption);
+    uint32_t p_c = open(P_C_Path, NFile_Open_Mode::Write_Only, &Demo_Encryption);
+    uint32_t t_d = open(T_D_Path, NFile_Open_Mode::Read_Only);
+    uint32_t t_f = open(T_F_Path, NFile_Open_Mode::Read_Only);
     uint32_t log_pipe = pipe(Log_Pipe_Name, Log_Pipe_Size);
 
     // bez roury nema task smysl; chybu zalogujeme a task skonci (soubory se zavrou pri terminate)
-    if (ab == Invalid_Handle || ba == Invalid_Handle) {
+    const bool all_open = (q_ab != Invalid_Handle) && (q_ba != Invalid_Handle) && (p_ab != Invalid_Handle) &&
+                          (p_ba != Invalid_Handle) && (p_d != Invalid_Handle) && (p_c != Invalid_Handle) &&
+                          (t_d != Invalid_Handle) && (t_f != Invalid_Handle);
+    if (!all_open) {
         log_message(log_pipe, Log_Open_Fail, "");
         return 1;
     }
@@ -155,43 +187,75 @@ int main(int argc, char** argv) {
     char num_buf[Num_Buf_Len];
 
     // velky zapis musi mit delku vetsi nez kapacita roury, jinak by nebyl odmitnut
-    char big_buf[Pipe_Capacity + 1];
-    for (uint32_t i = 0; i < Pipe_Capacity + 1; i++) {
+    char big_buf[Plain_Pipe_Capacity + 1];
+    for (uint32_t i = 0; i < Plain_Pipe_Capacity + 1; i++) {
         big_buf[i] = 'X';
     }
 
     log_header(log_pipe, Header_Demo_Begin);
 
-    // test 1: A posle tick a ceka na odpoved od B, takze radky A a B jsou v poradi udalosti
-    log_header(log_pipe, Header_Test_1);
-    for (uint32_t round_no = 0; round_no < Rounds_Per_Test; round_no++) {
+    // test 0: plaintext ping-pong a okrajove pripady; B je do HELLOPIPE tichy, takze q_ba nema zadna cizi data
+    log_header(log_pipe, Header_Test_0);
+    for (uint32_t round_no = 0; round_no < Plain_Rounds; round_no++) {
         const uint32_t tick_len = make_tick_text(tick_buf);
         log_message(log_pipe, Log_Prefix_A_Send, tick_buf);
-        write(ab, tick_buf, tick_len);
+        write(q_ab, tick_buf, tick_len);
 
         // read vraci nejvys Tick_Text_Len bytu, takze index ukoncovaci nuly je vzdy uvnitr bufferu
-        const uint32_t payload_len = read(ba, payload_buf, Tick_Text_Len);
+        const uint32_t payload_len = read(q_ba, payload_buf, Tick_Text_Len);
         payload_buf[payload_len] = '\0';
         log_message(log_pipe, Log_Prefix_A_Recv, payload_buf);
     }
 
-    // test 2: okrajove pripady; B je do HELLOPIPE tichy, takze p_ba nema zadna cizi data
-    log_header(log_pipe, Header_Test_2);
-
     // nulove cteni se vrati hned s 0 a nic neprecte (token_buf se nekopiruje)
-    const uint32_t zero_read = read(ba, token_buf, 0);
+    const uint32_t zero_read = read(q_ba, token_buf, 0);
     make_number_text(zero_read, num_buf);
     log_message(log_pipe, Log_Prefix_A_Read_Zero, num_buf);
 
     // zapis vetsi nez kapacita se odmitne hned s 0 a nic nezapise
-    const uint32_t big_written = write(ab, big_buf, Pipe_Capacity + 1);
+    const uint32_t big_written = write(q_ab, big_buf, Plain_Pipe_Capacity + 1);
     make_number_text(big_written, num_buf);
     log_message(log_pipe, Log_Prefix_A_Big_Write, num_buf);
 
     // 9 bajtu v jednom zapisu; B je precte po trech bajtech a jeden token prijde az po jeho poslednim logu
     log_message(log_pipe, Log_Prefix_A_Send, Edge_Payload);
-    write(ab, Edge_Payload, strlen(Edge_Payload));
-    read(ba, token_buf, Token_Len);
+    write(q_ab, Edge_Payload, strlen(Edge_Payload));
+    read(q_ba, token_buf, Token_Len);
+
+    // test 1: sifrovany ping-pong; A posle tick a ceka na odpoved od B, takze radky A a B jsou v poradi udalosti
+    log_header(log_pipe, Header_Test_1);
+    for (uint32_t round_no = 0; round_no < Rounds_Per_Test; round_no++) {
+        const uint32_t tick_len = make_tick_text(tick_buf);
+        log_message(log_pipe, Log_Prefix_A_Send, tick_buf);
+        write(p_ab, tick_buf, tick_len);
+
+        const uint32_t payload_len = read(p_ba, payload_buf, Tick_Text_Len);
+        payload_buf[payload_len] = '\0';
+        log_message(log_pipe, Log_Prefix_A_Recv, payload_buf);
+    }
+
+    // test 2: zaznam jde do p_c (C ho precte surovy) a do p_d (D ma spatny klic); dalsi kolo az po tokenu t_d od D
+    log_header(log_pipe, Header_Test_2);
+    for (uint32_t round_no = 0; round_no < Rounds_Per_Test; round_no++) {
+        const uint32_t tick_len = make_tick_text(tick_buf);
+        log_message(log_pipe, Log_Prefix_A_Send, tick_buf);
+        write(p_c, tick_buf, tick_len);
+        write(p_d, tick_buf, tick_len);
+
+        // blokujici cteni: D preda token az po tom, co C zalogovalo svuj zaznam
+        read(t_d, token_buf, Token_Len);
+    }
+
+    // test 3: zaznam jde do p_c; C ho zkopiruje do p_fwd a B ho nesmi prijmout; dalsi kolo az po tokenu t_f od B
+    log_header(log_pipe, Header_Test_3);
+    for (uint32_t round_no = 0; round_no < Rounds_Per_Test; round_no++) {
+        const uint32_t tick_len = make_tick_text(tick_buf);
+        log_message(log_pipe, Log_Prefix_A_Send, tick_buf);
+        write(p_c, tick_buf, tick_len);
+
+        // blokujici cteni: B preda token f az po svem pokusu o cteni z p_fwd
+        read(t_f, token_buf, Token_Len);
+    }
 
     log_header(log_pipe, Header_Demo_End);
 
