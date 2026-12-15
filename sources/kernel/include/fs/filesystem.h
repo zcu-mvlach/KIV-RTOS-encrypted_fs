@@ -67,8 +67,12 @@ class IFile {
         virtual uint32_t Read(char* buffer, uint32_t num) { return 0; };
         // zapise z bufferu do souboru, num je velikost bufferu (maximalni pocet bytu k zapsani); vraci skutecne zapsany pocet znaku
         virtual uint32_t Write(const char* buffer, uint32_t num) { return 0; };
-        // zavre soubor, vzdy v souladu s danym typem souboru
+        // zavre soubor a uvolni jeho vlastni prostredky, v souladu s danym typem souboru; objekt NESMI smazat sam sebe (mazani resi CFilesystem::Release_Opened_File)
         virtual bool Close() { return true; };
+        // vrati skutecny objekt transportu za timto souborem (dekorator vraci vnitrni soubor); pouziva se pro porovnani pri notifikaci
+        virtual IFile* Get_Raw() { return this; };
+        // true, pokud je objekt vlastnen jednim otevrenim (per-open objekt na heapu) a ma se po zavreni smazat; sdilene objekty z poolu vraci false
+        virtual bool Is_Owned_By_Handle() const { return false; };
         // zmeni nastaveni/ziska nastaveni souvisejici s danym souborem; ctlptr je vzdy specificka prepravka pro typ souboru
         virtual bool IOCtl(NIOCtl_Operation dir, void* ctlptr) { return false; };
         // vycka na udalost nad timto souborem (specificke pro danou implementaci)
@@ -152,6 +156,11 @@ class CFilesystem {
 
         // otevre soubor (nebo deleguje otevreni do FS driveru)
         IFile* Open(const char* path, NFile_Open_Mode mode);
+
+        // zavre soubor a smaze ho, pokud je vlastnen handlem; jediny povoleny zpusob uvolneni otevreneho souboru
+        // @param file soubor, ktery se uvolnuje (nullptr je bezpecny)
+        // @return vysledek Close(), false pro nullptr
+        bool Release_Opened_File(IFile* file);
 };
 
 extern CFilesystem sFilesystem;
