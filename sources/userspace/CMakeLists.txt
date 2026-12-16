@@ -80,3 +80,8 @@ IF(DEMO_SET STREQUAL "pipe")
     ADD_USERSPACE_EXECUTABLE(pipe_c_task pipe_c_task/main.cpp)
     ADD_USERSPACE_EXECUTABLE(pipe_d_task pipe_d_task/main.cpp)
 ENDIF()
+
+# demo sada uart: sifrovany UART s PC skriptem misc/uart_peer/uart_peer.py; logger se v teto sade nespousti
+IF(DEMO_SET STREQUAL "uart")
+    ADD_USERSPACE_EXECUTABLE(uart_task uart_task/main.cpp)
+ENDIF()

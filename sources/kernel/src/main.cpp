@@ -50,6 +50,11 @@ extern "C" unsigned char __pipe_d_task_elf[];
 extern "C" unsigned int __pipe_d_task_elf_len;
 #endif
 
+#ifdef DEMO_SET_UART
+extern "C" unsigned char __uart_task_elf[];
+extern "C" unsigned int __uart_task_elf_len;
+#endif
+
 extern "C" unsigned char __counter_task_elf[];
 extern "C" unsigned int __counter_task_elf_len;
 
@@ -67,7 +72,10 @@ extern "C" int _kernel_main(void) {
     // TODO: presunuti do init procesu a nejake inicializacni sekce
     sProcessMgr.Create_Process(__sos_task_elf, __sos_task_elf_len, false);
     sProcessMgr.Create_Process(__oled_task_elf, __oled_task_elf_len, false);
+#ifndef DEMO_SET_UART
+    // logger drzi UART; v sade uart ho nahrazuje uart_task (UART je vyhradni, jen jeden otevreni)
     sProcessMgr.Create_Process(__logger_task_elf, __logger_task_elf_len, false);
+#endif
 #ifdef DEMO_SET_BCAST
     sProcessMgr.Create_Process(__bcast_a_task_elf, __bcast_a_task_elf_len, false);
     sProcessMgr.Create_Process(__bcast_b_task_elf, __bcast_b_task_elf_len, false);
@@ -79,6 +87,9 @@ extern "C" int _kernel_main(void) {
     sProcessMgr.Create_Process(__pipe_b_task_elf, __pipe_b_task_elf_len, false);
     sProcessMgr.Create_Process(__pipe_c_task_elf, __pipe_c_task_elf_len, false);
     sProcessMgr.Create_Process(__pipe_d_task_elf, __pipe_d_task_elf_len, false);
+#endif
+#ifdef DEMO_SET_UART
+    sProcessMgr.Create_Process(__uart_task_elf, __uart_task_elf_len, false);
 #endif
     sProcessMgr.Create_Process(__counter_task_elf, __counter_task_elf_len, false);
     sProcessMgr.Create_Process(__tilt_task_elf, __tilt_task_elf_len, false);

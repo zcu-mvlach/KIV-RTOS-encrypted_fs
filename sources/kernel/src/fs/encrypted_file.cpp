@@ -34,6 +34,15 @@ namespace {
         return NEncrypted_File_Error::Io_Error;
     }
 
+    // true, pokud zaznam nese nonce prefix stejny jako tento handle; kratsi zaznam se neporovnava (hlasi ho Decrypt)
+    bool Carries_Own_Prefix(const uint8_t* rec, uint32_t rec_len, uint32_t prefix_pos, const uint8_t* own_prefix) {
+        if (rec_len < prefix_pos + Encrypted_Nonce_Prefix_Len) {
+            return false;
+        }
+
+        return Const_Time_Equal(rec + prefix_pos, own_prefix, Encrypted_Nonce_Prefix_Len);
+    }
+
     // true, pokud jsou vsechny bajty nulove
     bool Is_All_Zero(const uint8_t* bytes, uint32_t len) {
         for (uint32_t i = 0; i < len; i++) {
@@ -204,6 +213,15 @@ bool CEncrypted_File::Receive_Record() {
     if (mStream) {
         // roura: zaznam se sklada z kusu podle hlavicky
         if (!Read_Stream_Record(rec_len)) {
+            return false;
+        }
+
+        // odraz: UART je obousmerny jeden handle se stejnym klicem a AAD, takze vlastni zaznam se da poslat zpet a prijme se.
+        // Zaznam s vlastnim prefixem nonce se odmitne jako Replay; cely zaznam je uz precten, takze proud zustava zarovnany
+        if (Carries_Own_Prefix(mRec_Buf, rec_len, info.header_len, mNonce_Prefix)) {
+            Discard_Buffered_Plain();
+            Secure_Zero(mRec_Buf, Max_Record_Len(info));
+            Set_Last_Error(NEncrypted_File_Error::Replay);
             return false;
         }
     } else {
