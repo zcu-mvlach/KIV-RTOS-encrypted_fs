@@ -29,6 +29,9 @@ class CBroadcast_Channel : public IFile {
 
         void Reset(uint32_t size);
 
+        // kapacita kanalu v bajtech (mSize); meni se jen v Reset, takze je pevna, dokud je kanal drzen
+        uint32_t Get_Capacity() const { return mSize; }
+
         virtual uint32_t Read(char *buffer, uint32_t len) override;
         virtual uint32_t Write(const char *buffer, uint32_t len) override;
         virtual bool Close() override;

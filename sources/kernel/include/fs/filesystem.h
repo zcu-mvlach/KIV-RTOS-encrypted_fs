@@ -3,6 +3,7 @@
 #include <hal/intdef.h>
 #include <process/swi.h>
 #include <process/spinlock.h>
+#include <fs/encryption_params.h>
 
 constexpr const uint32_t MaxFSDriverNameLength = 16;
 
@@ -148,14 +149,18 @@ class CFilesystem {
         TFS_Tree_Node mRoot_Mnt;
         TFS_Tree_Node mRoot_Proc;
 
+        // otevre soubor pres FS drivery bez sifrovani (cesta uz musi byt overena a zkopirovana)
+        IFile* Open_Plain(const char* path, NFile_Open_Mode mode);
+
     public:
         CFilesystem();
 
         // inicializuje souborovy system, pripoji vsechny "svazky" a drivery
         void Initialize();
 
-        // otevre soubor (nebo deleguje otevreni do FS driveru)
-        IFile* Open(const char* path, NFile_Open_Mode mode);
+        // otevre soubor (nebo deleguje otevreni do FS driveru); enc = nullptr znamena bezne otevreni,
+        // jinak se soubor obali dekoratorem CEncrypted_File (kontroly klice jsou pred otevrenim driveru)
+        IFile* Open(const char* path, NFile_Open_Mode mode, const TEncryption_Request* enc = nullptr);
 
         // zavre soubor a smaze ho, pokud je vlastnen handlem; jediny povoleny zpusob uvolneni otevreneho souboru
         // @param file soubor, ktery se uvolnuje (nullptr je bezpecny)

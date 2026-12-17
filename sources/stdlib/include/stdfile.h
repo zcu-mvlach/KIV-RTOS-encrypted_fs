@@ -13,7 +13,7 @@ uint32_t get_tick_count();
 void set_task_deadline(uint32_t tick_count_required);
 uint32_t get_task_ticks_to_deadline();
 
-uint32_t open(const char* filename, NFile_Open_Mode mode);
+uint32_t open(const char* filename, NFile_Open_Mode mode, const TEncryption_Params* encryption = nullptr);
 uint32_t read(uint32_t file, char* const buffer, uint32_t size);
 uint32_t write(uint32_t file, const char* buffer, uint32_t size);
 void close(uint32_t file);

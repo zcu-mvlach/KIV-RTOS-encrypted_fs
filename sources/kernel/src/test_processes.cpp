@@ -4,8 +4,11 @@
 #include "../../userspace/build/src_logger_task.h"
 #include "../../userspace/build/src_counter_task.h"
 #include "../../userspace/build/src_tilt_task.h"
-#include "../../userspace/build/src_demo_a_task.h"
-#include "../../userspace/build/src_demo_b_task.h"
-#include "../../userspace/build/src_demo_r_task.h"
+#ifdef DEMO_SET_BCAST
+#include "../../userspace/build/src_bcast_a_task.h"
+#include "../../userspace/build/src_bcast_b_task.h"
+#include "../../userspace/build/src_bcast_c_task.h"
+#include "../../userspace/build/src_bcast_d_task.h"
+#endif
 
 // az budeme umet cist SD kartu, tento soubor uplne zmizi

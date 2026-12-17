@@ -19,11 +19,13 @@ void sched_yield() {
     asm volatile("swi 2");
 }
 
-uint32_t open(const char* filename, NFile_Open_Mode mode) {
+uint32_t open(const char* filename, NFile_Open_Mode mode, const TEncryption_Params* encryption) {
     uint32_t file;
 
+    // r2 = nullptr znamena bezne otevreni, jinak jadro overi a zkopiruje TEncryption_Params
     asm volatile("mov r0, %0" : : "r" (filename));
     asm volatile("mov r1, %0" : : "r" (mode));
+    asm volatile("mov r2, %0" : : "r" (encryption));
     asm volatile("swi 64");
     asm volatile("mov %0, r0" : "=r" (file));
 
