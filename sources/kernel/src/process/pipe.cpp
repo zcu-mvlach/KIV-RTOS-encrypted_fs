@@ -13,6 +13,10 @@ CPipe::~CPipe() {
 }
 
 void CPipe::Reset(uint32_t size) {
+    // kurzory se musi vynulovat, jinak by znovu pouzita roura zacinala uprostred bufferu
+    mRead_Cur = 0;
+    mWrite_Cur = 0;
+
     if (mSem_Free) {
         delete mSem_Free;
         mSem_Free = nullptr;
@@ -42,7 +46,21 @@ void CPipe::Reset(uint32_t size) {
     }
 }
 
+uint32_t CPipe::Get_Capacity() const {
+    // bez semaforu roura neni alokovana (Reset(0)), takze kapacita je 0
+    if (!mSem_Free) {
+        return 0;
+    }
+
+    return mSem_Free->Get_Max_Count();
+}
+
 uint32_t CPipe::Read(char* buffer, uint32_t num) {
+    // nulove cteni se nemusi cekat a neni co kopirovat; nealokovana roura nema data
+    if (num == 0 || !mSem_Busy || !mBuffer) {
+        return 0;
+    }
+
     // pockame az bude k dispozici alespon jeden prostredek (num je maximalni pocet, ktery chceme cist)
     mSem_Busy->Wait(1);
 
@@ -72,6 +90,15 @@ uint32_t CPipe::Read(char* buffer, uint32_t num) {
 }
 
 uint32_t CPipe::Write(const char* buffer, uint32_t num) {
+    // nulovy zapis nic nedela; zapis vetsi nez kapacita by cekal navzdy (nikdy se neuvolni dost mista), takze se odmitne hned
+    if (num == 0 || !mSem_Free || !mBuffer) {
+        return 0;
+    }
+
+    if (num > Get_Capacity()) {
+        return 0;
+    }
+
     // pockame az bude tolik mista k dispozici
     mSem_Free->Wait(num);
 
