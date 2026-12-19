@@ -12,6 +12,9 @@ class CTRNG {
         // citac otevreni - 0 = zavreny, nenulove cislo = pocet otevreni; citac je to proto, ze muze byt pozadovan jak sdileny, tak exkluzivni pristup
         uint32_t mOpened;
 
+        // generator je zapnuty a bezi warm-up (prvni otevreni vyprsel na limitu, generator se nevypina); UNVERIFIED: delka warm-up na hardwaru neni znama
+        bool mWarming = false;
+
         // posledni slovo vracene Get_Checked_Random_Number (kontinualni test); platne jen pri mHas_Last_Word
         uint32_t mLast_Word = 0;
         bool mHas_Last_Word = false;
@@ -32,7 +35,8 @@ class CTRNG {
         /**
          * @brief Otevre TRNG; prvni otevreni (citac 0 -> 1) ho zapne a ceka na warm-up, dalsi jen zvysi citac
          * @param exclusive true pro exkluzivni pristup (selze, kdyz je TRNG uz otevreny)
-         * @return true pokud je TRNG pripraven; false pri exkluzivnim konfliktu nebo pri vyprseni warm-up limitu (citac se vrati)
+         * @return true pokud je TRNG pripraven; false pri exkluzivnim konfliktu nebo pri vyprseni warm-up limitu
+         *         (citac se vrati, generator zustane zapnuty a dalsi prvni otevreni pokracuje ve warm-upu)
          */
         bool Open(bool exclusive);
         // uzavre TRNG, pokud citac klesne na 0, vypne generovani uplne

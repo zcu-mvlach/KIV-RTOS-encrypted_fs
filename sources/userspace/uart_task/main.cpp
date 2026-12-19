@@ -8,15 +8,16 @@
  * Sifrovany kanal na UARTu k PC skriptu misc/uart_peer/uart_peer.py. Sifra je XOR (testovaci, NENI bezpecna),
  * AAD je "DEV:uart/0". Vsechna data na drate jsou zaznamy; plaintext je ASCII text. UART je obousmerny jeden handle,
  * takze vlastni zaznam, ktery PC posle zpet, se odmitne (odraz, Replay).
- * Protokol (board zacina a ceka na HELLO od PC; PC HELLO posila periodicky, dokud neprijme prvni zaznam desky):
- *   1) ceka na "HELLO"; rozbity proud pred handshakem (Bad_Format) = UART se znovu otevre (novy prefix nonce)
+ * Protokol (po kazdem otevreni UARTu board posle "READY"; PC na to posle HELLO, PC HELLO posila periodicky):
+ *   1) ceka na "HELLO"; kazdy jiny zaznam se hlasi PC jako "wait text", chyba cteni jako "wait <duvod>";
+ *      rozbity proud pred handshakem (Bad_Format) = nejdriv hlaseni, pak UART se znovu otevre (novy prefix nonce, novy READY)
  *   2) test 1 (stejny klic, 4 kola): "PING n" -> PC "PONG n" -> board "ok n" (nebo "bad n" / "fail <duvod> n");
  *      duplicitni "HELLO" z PC se preskoci, nejde o odpoved
  *   3) test 2 (spatny klic PC, 2 kola): "T2" -> PC posle zaznam se spatnym klicem -> "fail auth"
  *   4) test 3 (replay): "T3" -> PC posle svuj posledni PONG znovu -> "fail replay"
  *   5) test 4 (odraz): "T4" -> PC posle zpet presne tento zaznam -> "fail replay (own)"
  *   6) "UART demo done", pak konzole: kazdy radek logu z roury "log" se posle jako zaznam
- * Sada uart nespousti logger (UART je vyhradni); pri neuspesnem prvnim otevreni UART task jen ceka.
+ * Sada uart nespousti logger (UART je vyhradni); pri neuspesnem sifrovanem otevreni posle plain text hlaseni a zkousi to znovu.
  * Klic je jen v kodu a musi byt stejny jako v PC skriptu; neni to bezpecne sifrovani.
  **/
 
@@ -66,6 +67,12 @@ constexpr const char* Test2_Text = "T2";
 constexpr const char* Test3_Text = "T3";
 constexpr const char* Test4_Text = "T4";
 constexpr const char* Done_Text = "UART demo done";
+constexpr const char* Ready_Text = "READY";
+constexpr const char* Wait_Prefix = "wait ";
+constexpr const char* Wait_Text = "wait text";
+
+// hlaseni, kdyz sifrovane otevreni selze (napr. TRNG se jeste zahrava); posila se bez sifry, PC ho vypise jako junk
+constexpr const char* Open_Failed_Text = "uart_task: encrypted open failed, retrying\n";
 
 // vysledek jednoho cteni: delka plaintextu (0 = chyba) a kod chyby z Get_Last_Error
 struct TReply {
@@ -168,19 +175,22 @@ static bool is_text(const char* buf, uint32_t len, const char* expected) {
 }
 
 /**
- * Nekonecne tika; slouzi pro task, ktery uz nemuze pracovat (chybne UART, rozbity proud).
+ * Nastavi serovou linku. Parametry se nastavuji pred prvnim ctenim: v neblokujicim rezimu by cteni vracelo 0
+ * a proud by se rozbil.
  *
- * @return nikdy.
+ * @param uart handle UARTu (otevreny bez sifrovani nebo se sifrovanim).
+ * @return void.
  **/
-static void wait_forever() {
-    for (;;) {
-        sleep(Idle_Sleep_Ticks);
-    }
+static void configure_uart(uint32_t uart) {
+    TUART_IOCtl_Params params;
+    params.baud_rate = Uart_Baud_Rate;
+    params.char_length = Uart_Char_Length;
+    params.blocking_state = Uart_Blocking_State;
+    ioctl(uart, NIOCtl_Operation::Set_Params, &params);
 }
 
 /**
- * Otevre UART se sifrovanim a nastavi serovou linku. Parametry se nastavuji pred prvnim ctenim:
- * v neblokujicim rezimu by cteni vracelo 0 a proud by se rozbil.
+ * Otevre UART se sifrovanim a nastavi serovou linku. Po nastaveni posle "READY" (kazde otevreni).
  *
  * @return handle UARTu, nebo Invalid_Handle pri neuspechu.
  **/
@@ -190,36 +200,84 @@ static uint32_t open_uart_configured() {
         return Invalid_Handle;
     }
 
-    TUART_IOCtl_Params params;
-    params.baud_rate = Uart_Baud_Rate;
-    params.char_length = Uart_Char_Length;
-    params.blocking_state = Uart_Blocking_State;
-    ioctl(uart, NIOCtl_Operation::Set_Params, &params);
+    configure_uart(uart);
+
+    // deska mluvi prvni: PC podle READY pozna, ze se deska otevrela, a odpovi HELLO
+    send_message(uart, Ready_Text, strlen(Ready_Text));
 
     return uart;
 }
 
 /**
+ * Hlaseni o neuspesnem sifrovanem otevreni: UART se otevre bez sifry, nastavi se stejne parametry, posle se
+ * Open_Failed_Text a UART se zavre. Kdyz ani tohle selze, nic se neposila.
+ *
+ * @return void.
+ **/
+static void report_open_failure() {
+    const uint32_t uart = open(Uart_Path, NFile_Open_Mode::Read_Write);
+    if (uart == Invalid_Handle) {
+        return;
+    }
+
+    configure_uart(uart);
+    send_message(uart, Open_Failed_Text, strlen(Open_Failed_Text));
+    close(uart);
+}
+
+/**
+ * Otevre sifrovany UART; pri neuspechu (typicky warm-up TRNG po prvnim otevreni) posle hlaseni, chvili pocka
+ * a zkusi to znovu. Vraci az po uspesnem otevreni.
+ *
+ * @return handle UARTu (nikdy Invalid_Handle).
+ **/
+static uint32_t open_uart_or_retry() {
+    for (;;) {
+        const uint32_t uart = open_uart_configured();
+        if (uart != Invalid_Handle) {
+            return uart;
+        }
+
+        report_open_failure();
+        sleep(Idle_Sleep_Ticks);
+    }
+}
+
+/**
  * Zavre UART a otevre ho znovu. Close uvolni vyhradni otevreni. Stare bajty v RX bufferu se pri otevreni
- * nemazou, ale dalsi cteni je vycerpa. Kdyz se otevreni nepovede, zkousi se znovu po pauze.
+ * nemazou, ale dalsi cteni je vycerpa.
  *
  * @param uart handle, ktery se ma zavrit.
  * @return novy handle UARTu (nikdy Invalid_Handle).
  **/
 static uint32_t reopen_uart(uint32_t uart) {
     close(uart);
-
-    uint32_t reopened = open_uart_configured();
-    while (reopened == Invalid_Handle) {
-        sleep(Idle_Sleep_Ticks);
-        reopened = open_uart_configured();
-    }
-
-    return reopened;
+    return open_uart_or_retry();
 }
 
 /**
- * Ceka na HELLO od PC. Rozbity proud pred handshakem se resi znovuotevrenim UARTu, PC HELLO posila znovu.
+ * Posle PC hlaseni o zaznamu, ktery neni HELLO: "wait text" pro cizi plaintext, "wait <duvod>" pri chybe cteni.
+ * Hlaseni nese jen text nebo kod chyby, nikdy klic ani odmitnuty plaintext.
+ *
+ * @param uart handle UARTu.
+ * @param reply vysledek posledniho cteni.
+ * @return void.
+ **/
+static void report_wait(uint32_t uart, const TReply& reply) {
+    if (reply.len > 0) {
+        send_message(uart, Wait_Text, strlen(Wait_Text));
+        return;
+    }
+
+    char msg[Max_Plain_Len];
+    uint32_t out_len = append_text(msg, 0, Wait_Prefix);
+    out_len = append_reason(msg, out_len, reply.error);
+    send_message(uart, msg, out_len);
+}
+
+/**
+ * Ceka na HELLO od PC. Kazdy jiny zaznam nebo chyba se nejdriv hlasi PC. Rozbity proud pred handshakem
+ * (Bad_Format) se pak resi znovuotevrenim UARTu (novy READY), PC HELLO posila znovu.
  *
  * @param uart handle UARTu.
  * @return handle UARTu, na kterem prisel HELLO (muze byt novy po znovuotevreni).
@@ -233,6 +291,8 @@ static uint32_t wait_for_hello(uint32_t uart) {
             return uart;
         }
 
+        report_wait(uart, reply);
+
         if (reply.len == 0 && reply.error == static_cast<uint32_t>(NEncrypted_File_Error::Bad_Format)) {
             uart = reopen_uart(uart);
         }
@@ -240,12 +300,7 @@ static uint32_t wait_for_hello(uint32_t uart) {
 }
 
 int main(int argc, char** argv) {
-    uint32_t uart = open_uart_configured();
-
-    // bez logu nelze nic hlasit; kdyz se UART neotevre, task jen ceka
-    if (uart == Invalid_Handle) {
-        wait_forever();
-    }
+    uint32_t uart = open_uart_or_retry();
 
     char buf[Max_Plain_Len];
     char msg[Max_Plain_Len];

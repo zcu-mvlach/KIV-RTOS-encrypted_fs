@@ -1,6 +1,7 @@
 #include <interrupt_controller.h>
 
 #include <drivers/timer.h>
+#include <drivers/trng.h>
 #include <process/process_manager.h>
 #include <fs/filesystem.h>
 
@@ -65,13 +66,24 @@ extern "C" int _kernel_main(void) {
     // inicializace souboroveho systemu
     sFilesystem.Initialize();
 
+    // TRNG se zapne a pocka na warm-up uz tady, pred planovacem: cekani v SWI s maskovanymi IRQ by jinak
+    // zdrzelo ostatni procesy. Jadro drzi citac a neuzavira ho, takze generator zustava zapnuty a exkluzivni
+    // DEV:trng se neotevre. Pri vyprseni limitu mWarming generator necha bezet a dalsi otevreni warm-up dokonci (trng.cpp).
+    // Vysledek se ignoruje. UNVERIFIED: doba warm-up na hardwaru neni znama (odhad ~9 s), ZeroMate je pripraveny hned.
+    sTRNG.Open(false);
+
     // vytvoreni hlavniho systemoveho (idle) procesu
     sProcessMgr.Create_Process(__init_task_elf, __init_task_elf_len, true);
 
     // vytvoreni vsech tasku
     // TODO: presunuti do init procesu a nejake inicializacni sekce
+#ifndef DEMO_SET_UART
+    // ovladace I2C a GPIO bezi v SWI s maskovanymi IRQ a busy-wait trva dele, nez RX FIFO mini UARTu (8 B,
+    // pri 115200 Bd zhruba 0.7 ms) pojme, takze by se prijate bajty ztratily. Sada uart je vyhrazeny test,
+    // proto tyto tasky nespoustime
     sProcessMgr.Create_Process(__sos_task_elf, __sos_task_elf_len, false);
     sProcessMgr.Create_Process(__oled_task_elf, __oled_task_elf_len, false);
+#endif
 #ifndef DEMO_SET_UART
     // logger drzi UART; v sade uart ho nahrazuje uart_task (UART je vyhradni, jen jeden otevreni)
     sProcessMgr.Create_Process(__logger_task_elf, __logger_task_elf_len, false);
@@ -91,8 +103,10 @@ extern "C" int _kernel_main(void) {
 #ifdef DEMO_SET_UART
     sProcessMgr.Create_Process(__uart_task_elf, __uart_task_elf_len, false);
 #endif
+#ifndef DEMO_SET_UART
     sProcessMgr.Create_Process(__counter_task_elf, __counter_task_elf_len, false);
     sProcessMgr.Create_Process(__tilt_task_elf, __tilt_task_elf_len, false);
+#endif
 
     // zatim zakazeme IRQ casovace
     sInterruptCtl.Disable_Basic_IRQ(hal::IRQ_Basic_Source::Timer);

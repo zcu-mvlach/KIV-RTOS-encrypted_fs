@@ -37,20 +37,25 @@ bool CTRNG::Open(bool exclusive) {
         return true;
     }
 
-    // prvni otevreni (citac 0 -> 1): nastavime a zapneme generator a pockame na warm-up
+    // prvni otevreni (citac 0 -> 1): pokud warm-up uz bezi z predchoziho neuspesneho pokusu, registry nemenime
     mOpened++;
 
-    mTrng_Regs[static_cast<uint32_t>(hal::TRNG_Reg::Status)] = TRNG_Warmup_Count;
-    mTrng_Regs[static_cast<uint32_t>(hal::TRNG_Reg::Int_Mask)] |= 1;    // vypneme preruseni pro TRNG (zatim ho pouzivat nechceme)
-    mTrng_Regs[static_cast<uint32_t>(hal::TRNG_Reg::Control)] |= 1;     // zapneme TRNG
+    if (!mWarming) {
+        mTrng_Regs[static_cast<uint32_t>(hal::TRNG_Reg::Status)] = TRNG_Warmup_Count;
+        mTrng_Regs[static_cast<uint32_t>(hal::TRNG_Reg::Int_Mask)] |= 1;    // vypneme preruseni pro TRNG (zatim ho pouzivat nechceme)
+        mTrng_Regs[static_cast<uint32_t>(hal::TRNG_Reg::Control)] |= 1;     // zapneme TRNG
+        mWarming = true;
+    }
 
-    // pockame, dokud TRNG nenageneruje warmup cisla (ty co zahazujeme); pri vyprseni limitu vratime citac na 0 a vypneme TRNG
+    // pockame, dokud TRNG nenageneruje warmup cisla (ty co zahazujeme)
     if (!Wait_For_Ready(TRNG_Warmup_Wait_Attempts)) {
+        // pri vyprseni limitu vratime citac na 0, ale generator nevypiname: dalsi pokus pokracuje v warm-upu,
+        // jinak by se warm-up pokazde zacinal od nuly a nikdy by neskoncil
         mOpened--;
-        Power_Off();
         return false;
     }
 
+    mWarming = false;
     return true;
 }
 
@@ -85,8 +90,9 @@ bool CTRNG::Wait_For_Ready(uint32_t attempt_limit) {
 void CTRNG::Power_Off() {
     mTrng_Regs[static_cast<uint32_t>(hal::TRNG_Reg::Control)] = 0;
 
-    // po vypnuti se dalsi slovo po zapnuti srovnava s nicim
+    // po vypnuti se dalsi slovo po zapnuti srovnava s nicim a warm-up zacina znovu
     mHas_Last_Word = false;
+    mWarming = false;
 }
 
 uint32_t CTRNG::Get_Random_Number() {

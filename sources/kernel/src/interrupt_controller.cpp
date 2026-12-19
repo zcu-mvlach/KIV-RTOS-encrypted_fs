@@ -45,13 +45,14 @@ extern "C" void _internal_irq_handler() {
     // GPIO (samo si overi, zda k nejakemu doslo)
     sGPIO.Handle_IRQ();
 
+    // UART terminal (sam si overi, zda k nejakemu doslo); musi byt pred casovacem, protoze jeho callback
+    // planuje procesy a muze prepnout kontext, a RX FIFO mini UARTu se pak uz nestihne vyprazdnit
+    sUART0.IRQ_Callback();
+
     // casovac
     if (sTimer.Is_Timer_IRQ_Pending()) {
         sTimer.IRQ_Callback();
     }
-
-    // UART terminal (sam si overi, zda k nejakemu doslo)
-    sUART0.IRQ_Callback();
 }
 
 extern "C" void _internal_fiq_handler() {
