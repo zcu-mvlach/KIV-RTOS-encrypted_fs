@@ -1,9 +1,9 @@
 #include <interrupt_controller.h>
 
 #include <drivers/timer.h>
-#include <drivers/trng.h>
 #include <process/process_manager.h>
 #include <fs/filesystem.h>
+#include <fs/encrypted_file.h>
 
 #include <drivers/uart.h>
 
@@ -66,11 +66,9 @@ extern "C" int _kernel_main(void) {
     // inicializace souboroveho systemu
     sFilesystem.Initialize();
 
-    // TRNG se zapne a pocka na warm-up uz tady, pred planovacem: cekani v SWI s maskovanymi IRQ by jinak
-    // zdrzelo ostatni procesy. Jadro drzi citac a neuzavira ho, takze generator zustava zapnuty a exkluzivni
-    // DEV:trng se neotevre. Pri vyprseni limitu mWarming generator necha bezet a dalsi otevreni warm-up dokonci (trng.cpp).
-    // Vysledek se ignoruje. UNVERIFIED: doba warm-up na hardwaru neni znama (odhad ~9 s), ZeroMate je pripraveny hned.
-    sTRNG.Open(false);
+    // TRNG se zapne a pocka na warm-up uz tady, pred planovacem, ne pozdeji v SWI s maskovanymi IRQ.
+    // Pri vyprseni limitu zustane generator zapnuty (mWarming) a prvni sifrovane otevreni warm-up dokonci.
+    CEncrypted_File::Prepare_Nonce_Source();
 
     // vytvoreni hlavniho systemoveho (idle) procesu
     sProcessMgr.Create_Process(__init_task_elf, __init_task_elf_len, true);

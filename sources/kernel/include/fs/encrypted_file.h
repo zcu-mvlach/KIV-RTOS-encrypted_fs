@@ -184,6 +184,16 @@ class CEncrypted_File final : public IFile {
                              const char* channel_id, uint32_t channel_id_len);
 
         /**
+         * @brief Pripravi zdroj nonce: otevre TRNG a drzi ho otevreny (sTRNG_Held), takze warm-up probehne hned
+         *
+         * Vola se z _kernel_main pred planovacem. Pri vyprseni warm-up limitu zustane generator zapnuty (mWarming),
+         * prvni sifrovane otevreni warm-up dokonci. Kdyby se otevreni nepovedlo, Generate_Nonce_Prefix ho zkusi znovu.
+         *
+         * @note UNVERIFIED: doba warm-up na hardwaru neni znama (odhad ~9 s); ZeroMate je pripraven hned
+         */
+        static void Prepare_Nonce_Source();
+
+        /**
          * @brief Zasifruje data do jednoho zaznamu a zapise ho do vnitrniho souboru
          * @param buffer Plaintext v pameti aplikace (overeny rozsah)
          * @param num Delka plaintextu; 0 nic nezapise a nespotrebuje nonce; nesmi presahnout mMax_Plain (Too_Long)

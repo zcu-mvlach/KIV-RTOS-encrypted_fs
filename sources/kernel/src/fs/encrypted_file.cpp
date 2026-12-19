@@ -421,6 +421,13 @@ bool CEncrypted_File::Wait_Dequeue_Process(uint32_t pid) {
     return mInner->Wait_Dequeue_Process(pid);
 }
 
+void CEncrypted_File::Prepare_Nonce_Source() {
+    // stejne otevreni jako v Generate_Nonce_Prefix, jen drive (pri bootu); vysledek se nepouziva, pri neuspechu se zkusi znovu
+    if (!sTRNG_Held) {
+        sTRNG_Held = sTRNG.Open(false);
+    }
+}
+
 bool CEncrypted_File::Generate_Nonce_Prefix(uint8_t* prefix) {
     // TRNG se otevre sdileny pri prvni potrebe a dal zustava otevreny (viz sTRNG_Held); pri chybe otevreni se nic negeneruje
     if (!sTRNG_Held) {

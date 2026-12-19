@@ -17,7 +17,7 @@
  *   4) test 3 (replay): "T3" -> PC posle svuj posledni PONG znovu -> "fail replay"
  *   5) test 4 (odraz): "T4" -> PC posle zpet presne tento zaznam -> "fail replay (own)"
  *   6) "UART demo done", pak konzole: kazdy radek logu z roury "log" se posle jako zaznam
- * Sada uart nespousti logger (UART je vyhradni); pri neuspesnem sifrovanem otevreni posle plain text hlaseni a zkousi to znovu.
+ * Sada uart nespousti logger (UART je vyhradni); pri neuspesnem sifrovanem otevreni se po pauze zkousi znovu.
  * Klic je jen v kodu a musi byt stejny jako v PC skriptu; neni to bezpecne sifrovani.
  **/
 
@@ -70,9 +70,6 @@ constexpr const char* Done_Text = "UART demo done";
 constexpr const char* Ready_Text = "READY";
 constexpr const char* Wait_Prefix = "wait ";
 constexpr const char* Wait_Text = "wait text";
-
-// hlaseni, kdyz sifrovane otevreni selze (napr. TRNG se jeste zahrava); posila se bez sifry, PC ho vypise jako junk
-constexpr const char* Open_Failed_Text = "uart_task: encrypted open failed, retrying\n";
 
 // vysledek jednoho cteni: delka plaintextu (0 = chyba) a kod chyby z Get_Last_Error
 struct TReply {
@@ -175,22 +172,8 @@ static bool is_text(const char* buf, uint32_t len, const char* expected) {
 }
 
 /**
- * Nastavi serovou linku. Parametry se nastavuji pred prvnim ctenim: v neblokujicim rezimu by cteni vracelo 0
- * a proud by se rozbil.
- *
- * @param uart handle UARTu (otevreny bez sifrovani nebo se sifrovanim).
- * @return void.
- **/
-static void configure_uart(uint32_t uart) {
-    TUART_IOCtl_Params params;
-    params.baud_rate = Uart_Baud_Rate;
-    params.char_length = Uart_Char_Length;
-    params.blocking_state = Uart_Blocking_State;
-    ioctl(uart, NIOCtl_Operation::Set_Params, &params);
-}
-
-/**
- * Otevre UART se sifrovanim a nastavi serovou linku. Po nastaveni posle "READY" (kazde otevreni).
+ * Otevre UART se sifrovanim a nastavi serovou linku. Parametry se nastavuji pred prvnim ctenim:
+ * v neblokujicim rezimu by cteni vracelo 0 a proud by se rozbil. Po nastaveni posle "READY" (kazde otevreni).
  *
  * @return handle UARTu, nebo Invalid_Handle pri neuspechu.
  **/
@@ -200,7 +183,11 @@ static uint32_t open_uart_configured() {
         return Invalid_Handle;
     }
 
-    configure_uart(uart);
+    TUART_IOCtl_Params params;
+    params.baud_rate = Uart_Baud_Rate;
+    params.char_length = Uart_Char_Length;
+    params.blocking_state = Uart_Blocking_State;
+    ioctl(uart, NIOCtl_Operation::Set_Params, &params);
 
     // deska mluvi prvni: PC podle READY pozna, ze se deska otevrela, a odpovi HELLO
     send_message(uart, Ready_Text, strlen(Ready_Text));
@@ -209,25 +196,8 @@ static uint32_t open_uart_configured() {
 }
 
 /**
- * Hlaseni o neuspesnem sifrovanem otevreni: UART se otevre bez sifry, nastavi se stejne parametry, posle se
- * Open_Failed_Text a UART se zavre. Kdyz ani tohle selze, nic se neposila.
- *
- * @return void.
- **/
-static void report_open_failure() {
-    const uint32_t uart = open(Uart_Path, NFile_Open_Mode::Read_Write);
-    if (uart == Invalid_Handle) {
-        return;
-    }
-
-    configure_uart(uart);
-    send_message(uart, Open_Failed_Text, strlen(Open_Failed_Text));
-    close(uart);
-}
-
-/**
- * Otevre sifrovany UART; pri neuspechu (typicky warm-up TRNG po prvnim otevreni) posle hlaseni, chvili pocka
- * a zkusi to znovu. Vraci az po uspesnem otevreni.
+ * Otevre sifrovany UART; kdyz to selze (typicky warm-up TRNG), chvili pocka a zkusi to znovu.
+ * Vraci az po uspesnem otevreni.
  *
  * @return handle UARTu (nikdy Invalid_Handle).
  **/
@@ -238,7 +208,6 @@ static uint32_t open_uart_or_retry() {
             return uart;
         }
 
-        report_open_failure();
         sleep(Idle_Sleep_Ticks);
     }
 }

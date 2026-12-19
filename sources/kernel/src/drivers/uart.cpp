@@ -100,9 +100,6 @@ bool CUART::Open() {
     Set_Baud_Rate(NUART_Baud_Rate::BR_9600);
     Set_Blocking_State(NUART_Blocking_State::Blocking);
 
-    // az po ALT5: piny byly vstupni a RX uz bezel, takze vstup do FIFO je smeti. Open bezi v SWI s maskovanymi IRQ
-    Flush_Rx();
-
     spinlock_unlock(&mOpenLock);
 
     return true;
@@ -193,7 +190,8 @@ void CUART::Set_Baud_Rate(NUART_Baud_Rate rate) {
 
     mAUX.Set_Register(hal::AUX_Reg::MU_CNTL, 3);
 
-    // bajty prijate na stare rychlosti jsou smeti (zmena napr 9600 -> 115200 pred READY)
+    // bajty prijate na stare rychlosti jsou smeti (zmena napr 9600 -> 115200 pred READY). Open vola Set_Baud_Rate
+    // az po prepnuti pinu na ALT5, takze se tim zahodi i bajty prijate drive, nez byl pin pripojen
     Flush_Rx();
 }
 
