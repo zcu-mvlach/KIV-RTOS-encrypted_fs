@@ -1,6 +1,7 @@
 #include <cipher/suites/xor_cipher.h>
 
 #include <cipher/cipher_utils.h>
+#include <cipher/replay_guard.h>
 
 namespace {
     // --- Metadata XOR sifry ---
@@ -16,9 +17,10 @@ namespace {
         uint8_t key[Key_Len];
         uint8_t nonce_prefix[Prefix_Len];
         uint32_t send_counter;      // citac pro dalsi odeslany zaznam
-        uint32_t last_counter;      // posledni prijaty citac
-        bool has_last;              // overeni prijeti nejakeho zaznamu
+        TReplay_Guard replay_guard; // posledni prijate citace jednotlivych zapisovatelu
     };
+
+    static_assert(Prefix_Len == Replay_Guard_Prefix_Len, "ochrana proti opakovani musi porovnavat cely prefix nonce");
 
     // --- Konstanty pro funkce ---
     
@@ -178,8 +180,7 @@ NCipher_Result CXor_Cipher::Init_Context(void* ctx, const uint8_t* key, const ui
     }
 
     c->send_counter = 0;
-    c->last_counter = 0;
-    c->has_last = false;
+    Replay_Guard_Init(c->replay_guard);
 
     return NCipher_Result::Ok;
 }
@@ -284,10 +285,10 @@ NCipher_Result CXor_Cipher::Decrypt(void* ctx, const uint8_t* aad, uint32_t aad_
         return NCipher_Result::Auth_Failed;
     }
 
-    // validace counteru - nactu pouzity a provonam s naposledy jiz pouzitym z kontextu
+    // validace counteru - porovnava se s poslednim prijatym od stejneho zapisovatele (prefixu)
     uint32_t curr_counter = Load_U32_LE(rec + Record_Header_Len + Prefix_Len);
 
-    if (xor_ctx->has_last && curr_counter <= xor_ctx->last_counter) {
+    if (!Replay_Guard_Accept(xor_ctx->replay_guard, nonce_pos, curr_counter)) {
         return NCipher_Result::Replay;
     }
 
@@ -297,8 +298,6 @@ NCipher_Result CXor_Cipher::Decrypt(void* ctx, const uint8_t* aad, uint32_t aad_
 
     // aktualizace metadat
     plain_len = data_len;
-    xor_ctx->has_last = true;
-    xor_ctx->last_counter = curr_counter;
 
     return NCipher_Result::Ok;
 }

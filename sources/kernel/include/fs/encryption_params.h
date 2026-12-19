@@ -38,7 +38,7 @@ enum class NEncrypted_File_Error : uint32_t {
     Bad_Argument = 1,       // spatny klic, buffer nebo delka zpravy
     Bad_Format = 2,         // kratky zaznam, jine suite_id, spatne len
     Auth_Failed = 3,        // tag nesedi (spatny klic nebo zmenena data)
-    Replay = 4,             // nonce uz byla videna nebo je starsi nez posledni
+    Replay = 4,             // nonce uz byla videna nebo je starsi nez posledni od stejneho zapisovatele, nebo prilis mnoho zapisovatelu
     Nonce_Exhausted = 5,    // citac nonce vycerpan, kanal je nutne otevrit znovu
     Too_Long = 16,          // zapis je delsi nez max_plain zaznamu
     Io_Error = 17,          // podkladovy soubor nezapsal cely zaznam
