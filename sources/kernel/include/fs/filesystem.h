@@ -74,6 +74,10 @@ class IFile {
         virtual IFile* Get_Raw() { return this; };
         // true, pokud je objekt vlastnen jednim otevrenim (per-open objekt na heapu) a ma se po zavreni smazat; sdilene objekty z poolu vraci false
         virtual bool Is_Owned_By_Handle() const { return false; };
+        // nejvetsi jednotlivy zapis v bajtech; 0 = kapacita neni znama, takze sifrovani neni mozne (dekorator odmitne otevreni)
+        virtual uint32_t Get_Capacity() const { return 0; };
+        // true, pokud jedno Read vrati presne jeden cely Write (zpravu); proudove objekty (roura, UART) vraceji false
+        virtual bool Preserves_Message_Boundaries() const { return false; };
         // zmeni nastaveni/ziska nastaveni souvisejici s danym souborem; ctlptr je vzdy specificka prepravka pro typ souboru
         virtual bool IOCtl(NIOCtl_Operation dir, void* ctlptr) { return false; };
         // vycka na udalost nad timto souborem (specificke pro danou implementaci)

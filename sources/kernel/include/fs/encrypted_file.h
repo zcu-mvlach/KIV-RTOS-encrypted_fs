@@ -25,6 +25,9 @@ inline uint32_t Encrypted_Overhead_Len(const TCipher_Info& info) {
  * - Kazdy zaznam ma AAD = identifikator kanalu (cesta bez #N), takze zaznam nejde zkopirovat do jineho kanalu.
  * - Cteni vrati plaintext. Kdyz se zaznam nevejde do bufferu aplikace, zbytek zustane v mPlain_Buf
  *   pro dalsi cteni.
+ * - Roura je proud bajtu: zaznam se sklada podle hlavicky (Parse_Header). Zaznam s chybou autentizace
+ *   se spotrebuje cely, takze proud zustava zarovnany. Chyba hlavicky nebo cteni uprostred zaznamu proud
+ *   rozbije: dalsi cteni vraci 0 s Bad_Format a ke stavu se nevraci (znovu otevrit).
  * - Chyba cteni (Auth_Failed, Replay, ...) se da zjistit pres ioctl(NIOCtl_Operation::Get_Last_Error).
  *
  * @note
@@ -70,6 +73,11 @@ class CEncrypted_File final : public IFile {
         // ochrana proti opakovanemu Close()
         bool mClosed = false;
 
+        // vnitrni soubor je proud bajtu (Preserves_Message_Boundaries() == false): zaznam se sklada z kusu podle hlavicky
+        bool mStream = false;
+        // proud je rozbity (hranice zaznamu ztracena): dalsi cteni vraci 0 s Bad_Format, bez obnoveni
+        bool mStream_Broken = false;
+
     private:
         /**
          * @brief Konstruktor, vola se jen z Create (objekt se alokuje a konstruuje v jadre)
@@ -110,6 +118,28 @@ class CEncrypted_File final : public IFile {
         bool Receive_Record();
 
         /**
+         * @brief Proud (roura): nacte presne len bajtu z vnitrniho souboru, ktery muze vracet kusy
+         * @param dst Cil v jadre, prostor pro len bajtu
+         * @param len Pocet bajtu; volajici zarucuje 1 az zbytek bufferu (nikdy 0)
+         * @return true pokud se nacetlo vse; false, pokud vnitrni soubor vratil 0 (chyba)
+         */
+        bool Read_Exact(uint8_t* dst, uint32_t len);
+
+        /**
+         * @brief Proud (roura): precte hlavicku, z ni delku zaznamu (Parse_Header) a dokonci zaznam do mRec_Buf
+         * @param rec_len Vystup: celkova delka zaznamu
+         * @return true pri uspechu; false pri chybe (proud se oznaci jako rozbity, chyba v mLast_Error)
+         */
+        bool Read_Stream_Record(uint32_t& rec_len);
+
+        /**
+         * @brief Oznaci proud jako rozbity, vynuluje mRec_Buf a zahodi plaintext z bufferu
+         * @param error Chyba, ktera se ulozi pro Get_Last_Error
+         * @return vzdy false (chyba pro volajiciho)
+         */
+        bool Fail_Stream(NEncrypted_File_Error error);
+
+        /**
          * @brief Zkopiruje bufferovany plaintext do bufferu aplikace; po precteni celeho zaznamu ho vynuluje
          * @param buffer Overeny buffer aplikace
          * @param max_len Nejvice bajtu, ktere se smi zapsat
@@ -138,7 +168,7 @@ class CEncrypted_File final : public IFile {
         /**
          * @brief Vytvori dekorator nad otevrenym souborem
          *
-         * Overi typ (jen Broadcast) a kapacitu kanalu (musi byt vetsi nez rezie zaznamu), alokuje kontext
+         * Overi kapacitu kanalu raw->Get_Capacity() (musi byt vetsi nez rezie zaznamu; 0 = bez kapacity, odmitne se), alokuje kontext
          * a buffery, vygeneruje prefix nonce a inicializuje kontext klicem. Pri chybe uvolni vse, co vytvoril,
          * a raw soubor NECHA volajicimu.
          *

@@ -72,3 +72,11 @@ IF(DEMO_SET STREQUAL "bcast")
     ADD_USERSPACE_EXECUTABLE(bcast_c_task bcast_c_task/main.cpp)
     ADD_USERSPACE_EXECUTABLE(bcast_d_task bcast_d_task/main.cpp)
 ENDIF()
+
+# demo sada pipe: plaintext roury q_* (test 0) a sifrovane roury p_* (testy 1 az 3); kazda roura ma jednoho ctenare
+IF(DEMO_SET STREQUAL "pipe")
+    ADD_USERSPACE_EXECUTABLE(pipe_a_task pipe_a_task/main.cpp)
+    ADD_USERSPACE_EXECUTABLE(pipe_b_task pipe_b_task/main.cpp)
+    ADD_USERSPACE_EXECUTABLE(pipe_c_task pipe_c_task/main.cpp)
+    ADD_USERSPACE_EXECUTABLE(pipe_d_task pipe_d_task/main.cpp)
+ENDIF()
