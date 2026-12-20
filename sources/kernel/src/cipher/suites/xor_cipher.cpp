@@ -1,26 +1,15 @@
 #include <cipher/suites/xor_cipher.h>
 
 #include <cipher/cipher_utils.h>
-#include <cipher/replay_guard.h>
 
 namespace {
     // --- Metadata XOR sifry ---
     constexpr uint32_t Key_Len      = 32;   // delka klice
-    constexpr uint32_t Prefix_Len   = 8;    // delka prefixu nonce
-    constexpr uint32_t Counter_Len  = 4;    // delka citace v nonce
-    constexpr uint32_t Nonce_Len    = Prefix_Len + Counter_Len;   // 12
+    constexpr uint32_t Nonce_Len    = Cipher_Nonce_Len;   // 12
     constexpr uint32_t Tag_Len      = 4;    // delka tagu
-    constexpr uint32_t Record_Overhead = Record_Header_Len + Nonce_Len + Tag_Len;   // 20
 
-    // --- Stav jednoho kanalu ---
-    struct TXor_Context {
-        uint8_t key[Key_Len];
-        uint8_t nonce_prefix[Prefix_Len];
-        uint32_t send_counter;      // citac pro dalsi odeslany zaznam
-        TReplay_Guard replay_guard; // posledni prijate citace jednotlivych zapisovatelu
-    };
-
-    static_assert(Prefix_Len == Replay_Guard_Prefix_Len, "ochrana proti opakovani musi porovnavat cely prefix nonce");
+    static_assert(Key_Len <= Cipher_Max_Key_Len, "klic se nevejde do spolecneho kontextu");
+    static_assert(Tag_Len <= Cipher_Max_Tag_Len, "tag se nevejde do spolecneho bufferu");
 
     // --- Konstanty pro funkce ---
     
@@ -32,15 +21,6 @@ namespace {
 
     // nahradni seed pro pripad, ze hash vyjde 0
     constexpr uint32_t Seed_Fallback    = 0x6D2B79F5;
-
-    constexpr uint32_t Max_Counter      = 0xFFFFFFFF;
-
-    // Pozice dat v hlavicce
-    constexpr uint32_t SUITE_ID_POS     = 0;
-    constexpr uint32_t FLAG_POS         = 1;
-    constexpr uint32_t LEN_POS_ST       = 2;
-    constexpr uint32_t LEN_POS_ND       = 3;
-
 
     // --- Pomocne funkce ---
 
@@ -149,163 +129,24 @@ namespace {
 }
 
 CXor_Cipher::CXor_Cipher()
-    : IRecord_Cipher({
-        NCipher_Suite::Xor,
-        Key_Len, Nonce_Len, Tag_Len, Record_Header_Len,
-        Record_Max_Plain,
-        static_cast<uint32_t>(sizeof(TXor_Context))
-    }) {}
+    : CAead_Cipher_Base(NCipher_Suite::Xor, Key_Len, Tag_Len) {}
 
-NCipher_Result CXor_Cipher::Init_Context(void* ctx, const uint8_t* key, const uint32_t key_len,
-                                         const uint8_t* nonce_prefix) const {
-    // validace parametru
-    if (ctx == nullptr || key == nullptr || nonce_prefix == nullptr) {
-        return NCipher_Result::Bad_Argument;
-    }
+bool CXor_Cipher::Seal(const TCipher_Input& input, uint8_t* out, uint8_t* tag) const {
+    Apply_Keystream(Make_Seed(input.key, input.nonce), input.data, out, input.data_len);
 
-    // validace delky klice
-    if (key_len != Key_Len) {
-        return NCipher_Result::Bad_Argument;
-    }
+    // tag se pocita ze zasifrovanych dat, tedy z vystupu
+    Store_U32_LE(tag, 
+         Compute_Tag(input.key, input.aad, input.aad_len, input.header, input.nonce, out, input.data_len));
 
-    // vytvor kontext
-    TXor_Context* c = static_cast<TXor_Context *>(ctx);
-
-    for (uint32_t i = 0; i < Key_Len; i++) {
-        c->key[i] = key[i];
-    }
-
-    for (uint32_t i = 0; i < Prefix_Len; i++) {
-        c->nonce_prefix[i] = nonce_prefix[i];
-    }
-
-    c->send_counter = 0;
-    Replay_Guard_Init(c->replay_guard);
-
-    return NCipher_Result::Ok;
+    return true;
 }
 
-NCipher_Result CXor_Cipher::Encrypt(void* ctx, const uint8_t* aad, uint32_t aad_len,
-                                       const uint8_t* plain, uint32_t plain_len,
-                                       uint8_t* out, uint32_t& out_len) const {
-    // nastaveni out_len na 0
-    out_len = 0;
+bool CXor_Cipher::Open_Unverified(const TCipher_Input& input, uint8_t* out, uint8_t* expected_tag) const {
+    // tag se pocita ze zasifrovanych dat, tedy ze vstupu
+    Store_U32_LE(expected_tag, 
+         Compute_Tag(input.key, input.aad, input.aad_len, input.header, input.nonce, input.data, input.data_len));
 
-    // validace argumentu
-    if (ctx == nullptr || out == nullptr ||
-        (aad == nullptr && aad_len != 0) || 
-        (plain == nullptr && plain_len != 0) ||
-        plain_len > Record_Max_Plain) {
-        return NCipher_Result::Bad_Argument;
-    } 
+    Apply_Keystream(Make_Seed(input.key, input.nonce), input.data, out, input.data_len);
 
-    // nacteni kontextu 
-    TXor_Context* xor_ctx = static_cast<TXor_Context*>(ctx);
-
-    // validace nonce
-    if (xor_ctx->send_counter == Max_Counter) {
-        return NCipher_Result::Nonce_Exhausted;
-    }
-
-    // zapis hlavicky do out - pomoci Little Endian
-    out[SUITE_ID_POS] = static_cast<uint8_t>(Info().suite_id); // zapis suite_id
-    out[FLAG_POS] = 0; // xor nema zadne flags
-    out[LEN_POS_ST] = static_cast<uint8_t>(plain_len & 0xFF);
-    out[LEN_POS_ND] = static_cast<uint8_t>(plain_len >> 8);
-
-    // zkopirovani dat nonce
-    for (uint32_t i = 0; i < Prefix_Len; i++) {
-        out[Record_Header_Len + i] = xor_ctx->nonce_prefix[i];
-    }
-
-    Store_U32_LE(out + Record_Header_Len + Prefix_Len, xor_ctx->send_counter);
-
-    // vytvorit seed
-    uint8_t* nonce_out = out + Record_Header_Len;
-    uint32_t seed = Make_Seed(xor_ctx->key, nonce_out);
-
-    // zapis dat
-    uint8_t* data_out  = out + Record_Header_Len + Nonce_Len;
-    Apply_Keystream(seed, plain, data_out, plain_len);
-
-    // vypocet a zapis tagu
-    uint32_t tag = Compute_Tag(xor_ctx->key, aad, aad_len, out, nonce_out, data_out, plain_len);
-    Store_U32_LE(data_out + plain_len, tag);
-
-    // zaznam hotov - nuntost updatu inforamci
-    xor_ctx->send_counter++;
-    out_len = Record_Header_Len + Nonce_Len + plain_len + Tag_Len;
-
-    return NCipher_Result::Ok;
-}
-
-NCipher_Result CXor_Cipher::Decrypt(void* ctx, const uint8_t* aad, uint32_t aad_len,
-                                     const uint8_t* rec, uint32_t rec_len,
-                                     uint8_t* plain, uint32_t& plain_len) const {
-    plain_len = 0;
-
-    // validace argumentu
-    if (ctx == nullptr || rec == nullptr || plain == nullptr ||
-        (aad == nullptr && aad_len != 0)) {
-        return NCipher_Result::Bad_Argument;
-    }
-
-    if (rec_len < Record_Overhead) {
-        return NCipher_Result::Bad_Format;
-    }
-
-    // nacteni kontextu 
-    TXor_Context* xor_ctx = static_cast<TXor_Context*>(ctx);
-
-    // kontrola formatu hlavicky
-    uint32_t total_len = 0;
-    NCipher_Result result = Parse_Header(rec, rec_len, total_len);
-
-    if (result != NCipher_Result::Ok) {
-        return result;
-    }
-
-    if (total_len != rec_len) {
-        return NCipher_Result::Bad_Format;
-    }
-
-    uint32_t data_len = rec_len - Record_Overhead;
-
-    // validace tagu
-    const uint8_t* nonce_pos = rec + Record_Header_Len;
-    const uint8_t* cipher_txt = rec + Record_Header_Len + Nonce_Len;
-    uint32_t tag = Compute_Tag(xor_ctx->key, aad, aad_len, rec, nonce_pos, cipher_txt, data_len);
-
-    uint8_t expected_tag[Tag_Len];
-    Store_U32_LE(expected_tag, tag);
-
-    const uint8_t* received_tag = cipher_txt + data_len;
-
-    if (!Const_Time_Equal(expected_tag, received_tag, Tag_Len)) {
-        return NCipher_Result::Auth_Failed;
-    }
-
-    // validace counteru - porovnava se s poslednim prijatym od stejneho zapisovatele (prefixu)
-    uint32_t curr_counter = Load_U32_LE(rec + Record_Header_Len + Prefix_Len);
-
-    if (!Replay_Guard_Accept(xor_ctx->replay_guard, nonce_pos, curr_counter)) {
-        return NCipher_Result::Replay;
-    }
-
-    // desifrovani
-    uint32_t seed = Make_Seed(xor_ctx->key, nonce_pos);
-    Apply_Keystream(seed, cipher_txt, plain, data_len);
-
-    // aktualizace metadat
-    plain_len = data_len;
-
-    return NCipher_Result::Ok;
-}
-
-NCipher_Result CXor_Cipher::Parse_Header(const uint8_t* hdr, uint32_t hdr_len, uint32_t& total_len) const {
-    return Parse_Common_Header(hdr, hdr_len, total_len);
-}
-
-void CXor_Cipher::Destroy_Context(void* ctx) const {
-    Secure_Zero(ctx, static_cast<uint32_t>(sizeof(TXor_Context)));
+    return true;
 }
