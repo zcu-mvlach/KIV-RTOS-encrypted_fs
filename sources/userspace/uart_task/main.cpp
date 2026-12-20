@@ -5,7 +5,7 @@
 /**
  * Demo task UART (sada uart)
  *
- * Sifrovany kanal na UARTu k PC skriptu misc/uart_peer/uart_peer.py. Sifra je XOR (testovaci, NENI bezpecna),
+ * Sifrovany kanal na UARTu k PC skriptu misc/uart_peer/uart_peer.py. Sifra je ChaCha20-Poly1305,
  * AAD je "DEV:uart/0". Vsechna data na drate jsou zaznamy; plaintext je ASCII text. UART je obousmerny jeden handle,
  * takze vlastni zaznam, ktery PC posle zpet, se odmitne (odraz, Replay).
  * Protokol (po kazdem otevreni UARTu board posle "READY"; PC na to posle HELLO, PC HELLO posila periodicky):
@@ -27,8 +27,8 @@ constexpr uint8_t Demo_Key[Encryption_Max_Key_Len] = {
     0x8C, 0x21, 0xEE, 0x67, 0xA0, 0x3F, 0xD4, 0x19, 0x7B, 0xC2, 0x55, 0x9E, 0x30, 0xF8, 0x6D, 0xAB,
 };
 
-// parametry sifrovaneho otevreni UARTu (XOR, Read_Write)
-constexpr TEncryption_Params Demo_Encryption = { NEncryption_Mode::Encrypted, NCipher_Suite::Xor, Demo_Key, Encryption_Max_Key_Len };
+// parametry sifrovaneho otevreni UARTu (ChaCha20-Poly1305, Read_Write)
+constexpr TEncryption_Params Demo_Encryption = { NEncryption_Mode::Encrypted, NCipher_Suite::ChaCha20_Poly1305, Demo_Key, Encryption_Max_Key_Len };
 
 constexpr const char* Uart_Path = "DEV:uart/0";
 

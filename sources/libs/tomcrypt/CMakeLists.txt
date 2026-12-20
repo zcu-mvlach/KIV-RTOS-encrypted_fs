@@ -52,3 +52,7 @@ TARGET_COMPILE_DEFINITIONS(kivrtos_tomcrypt PRIVATE
 
 # prekladac nesmi smycku v memcpy/memset nahradit volanim teze funkce
 SET_SOURCE_FILES_PROPERTIES(libc_shim.c PROPERTIES COMPILE_OPTIONS "-fno-builtin;-fno-tree-loop-distribute-patterns")
+
+# emulator ZeroMate neumi instrukce LDRD/STRD a preskoci je (tag by vysel spatne); armv5t je nema,
+# takze je prekladac v teto knihovne nepouzije. Na skutecnem RPi0 funguji obe varianty
+TARGET_COMPILE_OPTIONS(kivrtos_tomcrypt PRIVATE -march=armv5t)
