@@ -10,6 +10,7 @@
  * Test 4: z p_ab musi prijmout zaznamy od tri ruznych otevreni zapisovatele; z p_rep (po tokenu t_e od C) smi prijmout jen prvni
  *         ze dvou stejnych kopii, druha musi skoncit chybou Replay. Vysledek zaloguje jako "B test 4 PASS" nebo "B test 4 FAIL".
  * Test 5: jedno kolo sifrovaneho ping-pongu s testovaci sifrou XOR pres x_ab (od A) a x_ba (k A).
+ * Test 6: prvni cteni z p_j narazi na cizi bajt (fmt), roura se sama obnovi; posle token t_j a dalsi zaznam z p_j prijme.
  * Kazda roura ma jednoho ctenare (B cte q_ab, p_ab, p_fwd, t_e, x_ab; A cte q_ba, p_ba, t_f, x_ba); jen p_rep cte nejdriv C a pak B. Log jde pres rouru "log" (kapacita 32 B).
  **/
 
@@ -32,6 +33,11 @@ constexpr const char* X_AB_Path = "SYS:pipe/x_ab#64";
 constexpr const char* X_BA_Path = "SYS:pipe/x_ba#64";
 
 // demo klic (32 B) je jen v kodu a musi byt stejny jako u tasku A; klic v kodu je jen pro demo, v praxi by tu byt nesmel
+// test 4: sifrovana roura p_j (#64, shodne s taskem A) a token t_j od B
+constexpr const char* P_J_Path = "SYS:pipe/p_j#64";
+constexpr const char* T_J_Path = "SYS:pipe/t_j#4";
+
+// demo klic (32 B) je jen v kodu a musi byt stejny jako u tasku A; XOR je nebezpecny testovaci algoritmus, NENI to bezpecne sifrovani
 constexpr uint8_t Demo_Key[Encryption_Max_Key_Len] = {
     0x5A, 0x13, 0xC7, 0x42, 0x9E, 0x08, 0xD1, 0x6B, 0x24, 0xF0, 0x3D, 0x87, 0x1C, 0xAE, 0x65, 0x90,
     0x2F, 0xB4, 0x7A, 0xE3, 0x06, 0xDC, 0x58, 0x11, 0xC9, 0x73, 0x8E, 0x4D, 0xA2, 0x3B, 0xF6, 0x19,
@@ -63,6 +69,8 @@ constexpr const char* Log_Prefix_B_Fwd_Fail = "B fwd fail ";
 constexpr const char* Log_Prefix_B_Fwd_Recv = "B fwd recv ";
 constexpr const char* Log_Prefix_B_Fail = "B fail ";
 constexpr const char* Log_Prefix_B_Test_4 = "B test 4 ";
+constexpr const char* Log_Prefix_B_Junk_Fail = "B junk fail ";
+constexpr const char* Log_Prefix_B_Junk_Recv = "B junk recv ";
 constexpr const char* Log_Open_Fail = "B open fail";
 
 // kazdy test ma presne tolik kol (test 0 ma 2 kola), pak se task pokracuje dalsim testem
@@ -137,7 +145,7 @@ static uint32_t make_tick_text(char* tick_buf) {
  * @param error_code kod chyby (hodnota NEncrypted_File_Error).
  * @return void.
  **/
-static void log_read_failure(uint32_t log_pipe, const char* prefix, uint32_t error_code) {
+static void log_failure(uint32_t log_pipe, const char* prefix, uint32_t error_code) {
     char number_text[Error_Number_Buf_Len];
     const char* reason = number_text;
 
@@ -177,7 +185,7 @@ static bool read_replay_record(uint32_t log_pipe, uint32_t file, const char* exp
     if (payload_len == 0) {
         // duvod ctime hned po cteni, dalsi operace na file by ho prepsala
         ioctl(file, NIOCtl_Operation::Get_Last_Error, error_code);
-        log_read_failure(log_pipe, Log_Prefix_B_Fail, *error_code);
+        log_failure(log_pipe, Log_Prefix_B_Fail, *error_code);
         return false;
     }
 
@@ -199,13 +207,16 @@ int main(int argc, char** argv) {
     uint32_t t_e = open(T_E_Path, NFile_Open_Mode::Read_Only);
     uint32_t x_ab = open(X_AB_Path, NFile_Open_Mode::Read_Only, &Xor_Encryption);
     uint32_t x_ba = open(X_BA_Path, NFile_Open_Mode::Write_Only, &Xor_Encryption);
+    uint32_t p_j = open(P_J_Path, NFile_Open_Mode::Read_Only, &Demo_Encryption);
+    uint32_t t_j = open(T_J_Path, NFile_Open_Mode::Write_Only);
     uint32_t log_pipe = pipe(Log_Pipe_Name, Log_Pipe_Size);
 
     // bez roury nema task smysl; chybu zalogujeme a task skonci (soubory se zavrou pri terminate)
     const bool all_open = (q_ab != Invalid_Handle) && (q_ba != Invalid_Handle) && (p_ab != Invalid_Handle) &&
                           (p_ba != Invalid_Handle) && (p_fwd != Invalid_Handle) && (p_rep != Invalid_Handle) &&
                           (t_f != Invalid_Handle) && (t_e != Invalid_Handle) &&
-                          (x_ab != Invalid_Handle) && (x_ba != Invalid_Handle);
+                          (x_ab != Invalid_Handle) && (x_ba != Invalid_Handle) &&
+                          (p_j != Invalid_Handle) && (t_j != Invalid_Handle);
     if (!all_open) {
         log_message(log_pipe, Log_Open_Fail, "");
         return 1;
@@ -257,7 +268,7 @@ int main(int argc, char** argv) {
         uint32_t error_code = 0;
         if (payload_len == 0) {
             ioctl(p_fwd, NIOCtl_Operation::Get_Last_Error, &error_code);
-            log_read_failure(log_pipe, Log_Prefix_B_Fwd_Fail, error_code);
+            log_failure(log_pipe, Log_Prefix_B_Fwd_Fail, error_code);
         } else {
             // prijaty plaintext z p_fwd je selhani testu (AAD mel zabranit); logujeme ho jako upozorneni
             payload_buf[payload_len] = '\0';
@@ -304,6 +315,31 @@ int main(int argc, char** argv) {
     const uint32_t xor_tick_len = make_tick_text(tick_buf);
     log_message(log_pipe, Log_Prefix_B_Send, tick_buf);
     write(x_ba, tick_buf, xor_tick_len);
+
+    // test 6: prvni cteni narazi na cizi bajt, takze hlavicka se odmitne (fmt) a roura se zahodi; pak posle token t_j
+    const uint32_t junk_len = read(p_j, payload_buf, Tick_Text_Len);
+    if (junk_len == 0) {
+        uint32_t error_code = 0;
+        ioctl(p_j, NIOCtl_Operation::Get_Last_Error, &error_code);
+        log_failure(log_pipe, Log_Prefix_B_Junk_Fail, error_code);
+    } else {
+        // prijaty zaznam je selhani testu (cizi bajt mel zaznam zahodit); logujeme ho jako upozorneni
+        payload_buf[junk_len] = '\0';
+        log_message(log_pipe, Log_Prefix_B_Junk_Recv, payload_buf);
+    }
+
+    write(t_j, &Token_Value, Token_Len);
+
+    // zaznam 2 prijde do cisteho proudu; jeho text je stejny jako tick, ktery A poslal
+    const uint32_t recv_len = read(p_j, payload_buf, Tick_Text_Len);
+    if (recv_len == 0) {
+        uint32_t error_code = 0;
+        ioctl(p_j, NIOCtl_Operation::Get_Last_Error, &error_code);
+        log_failure(log_pipe, Log_Prefix_B_Junk_Fail, error_code);
+    } else {
+        payload_buf[recv_len] = '\0';
+        log_message(log_pipe, Log_Prefix_B_Junk_Recv, payload_buf);
+    }
 
     return 0;
 }

@@ -34,6 +34,15 @@ namespace {
         return NEncrypted_File_Error::Io_Error;
     }
 
+    // true, pokud zaznam nese nonce prefix stejny jako tento handle; kratsi zaznam se neporovnava (hlasi ho Decrypt)
+    bool Carries_Own_Prefix(const uint8_t* rec, uint32_t rec_len, uint32_t prefix_pos, const uint8_t* own_prefix) {
+        if (rec_len < prefix_pos + Encrypted_Nonce_Prefix_Len) {
+            return false;
+        }
+
+        return Const_Time_Equal(rec + prefix_pos, own_prefix, Encrypted_Nonce_Prefix_Len);
+    }
+
     // true, pokud jsou vsechny bajty nulove
     bool Is_All_Zero(const uint8_t* bytes, uint32_t len) {
         for (uint32_t i = 0; i < len; i++) {
@@ -164,7 +173,7 @@ uint32_t CEncrypted_File::Write(const char* buffer, uint32_t num) {
 }
 
 uint32_t CEncrypted_File::Read(char* buffer, uint32_t num) {
-    // rozbity proud nema zarovnani: zadna data uz nesmi odejit, dokud se handle znovu neotevre
+    // rozbity proud (soubor bez Discard_Unread, napr. UART) nema zarovnani: zadna data uz nesmi odejit, dokud se handle znovu neotevre
     if (mStream_Broken) {
         Set_Last_Error(NEncrypted_File_Error::Bad_Format);
         return 0;
@@ -204,6 +213,15 @@ bool CEncrypted_File::Receive_Record() {
     if (mStream) {
         // roura: zaznam se sklada z kusu podle hlavicky
         if (!Read_Stream_Record(rec_len)) {
+            return false;
+        }
+
+        // odraz: UART je obousmerny jeden handle se stejnym klicem a AAD, takze vlastni zaznam se da poslat zpet a prijme se.
+        // Zaznam s vlastnim prefixem nonce se odmitne jako Replay; cely zaznam je uz precten, takze proud zustava zarovnany
+        if (Carries_Own_Prefix(mRec_Buf, rec_len, info.header_len, mNonce_Prefix)) {
+            Discard_Buffered_Plain();
+            Secure_Zero(mRec_Buf, Max_Record_Len(info));
+            Set_Last_Error(NEncrypted_File_Error::Replay);
             return false;
         }
     } else {
@@ -276,12 +294,15 @@ bool CEncrypted_File::Read_Exact(uint8_t* dst, uint32_t len) {
 }
 
 bool CEncrypted_File::Fail_Stream(NEncrypted_File_Error error) {
-    // bez hranice zaznamu nelze dalsi kusy zarovnat, takze se proud oznaci jako rozbity
-    mStream_Broken = true;
-
     // rozpracovany zaznam i plaintext z bufferu se vynuluji, nic z nich aplikace nedostane
     Secure_Zero(mRec_Buf, Max_Record_Len(mCipher->Info()));
     Discard_Buffered_Plain();
+
+    // bez hranice zaznamu nelze dalsi kusy zarovnat, takze se zahodi vsechno, co je v roure (zaznamy za rozbitym).
+    // CPipe::Write zapisuje cely zaznam najednou a SWI bezi s maskovanymi IRQ na jednom jadre, takze dalsi bajt
+    // po zahozeni zacina hlavickou. Soubor bez Discard_Unread (UART) zustava rozbity, dokud se neotevre znovu.
+    mStream_Broken = !mInner->Discard_Unread();
+
     Set_Last_Error(error);
     return false;
 }
@@ -401,6 +422,13 @@ void CEncrypted_File::Wait_Enqueue_Current() {
 
 bool CEncrypted_File::Wait_Dequeue_Process(uint32_t pid) {
     return mInner->Wait_Dequeue_Process(pid);
+}
+
+void CEncrypted_File::Prepare_Nonce_Source() {
+    // stejne otevreni jako v Generate_Nonce_Prefix, jen drive (pri bootu); vysledek se nepouziva, pri neuspechu se zkusi znovu
+    if (!sTRNG_Held) {
+        sTRNG_Held = sTRNG.Open(false);
+    }
 }
 
 bool CEncrypted_File::Generate_Nonce_Prefix(uint8_t* prefix) {

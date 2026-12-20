@@ -8,10 +8,53 @@
 
 CUART sUART0(sAUX);
 
+namespace {
+    // bit 6 registru LSR: vysilac je necinny (FIFO prazdna a posledni bit odeslan)
+    constexpr uint32_t Lsr_Tx_Idle = 1U << 6;
+
+    // horni mez cekani na odeslani TX pri Close. Pri 9600 Bd je 9 B x 10 bitu ~9.4 ms; jedno cteni LSR
+    // (neukesovana periferie na 1 GHz ARM11) stoji zhruba 0.1 az 0.3 mikro s, takze 10 ms odpovidaji 3e4 az 1e5 cteni.
+    // Limit 1e6 je rezerva alespon 10x a jen pojistka proti zaseknuti. ZeroMate bit 6 nenastavuje,
+    // takze tam cekani vzdy narazi na limit.
+    constexpr uint32_t Tx_Drain_Max_Polls = 1000000;
+
+    // bit 0 registru LSR: v RX FIFO je bajt
+    constexpr uint32_t Lsr_Rx_Ready = 1U << 0;
+
+    // zapis bitu 1 do MU_IIR vymaze jen RX FIFO (bit 2 by vymazal i TX)
+    constexpr uint32_t Iir_Clear_Rx_Fifo = 1U << 1;
+
+    // horni mez cteni MU_IO pri vyprazdneni RX FIFO; FIFO ma 8 B, 16 cteni je rezerva
+    constexpr uint32_t Rx_Flush_Max_Reads = 16;
+
+    // bity 1:0 registru LCR = velikost dat: 3 = 8 bitu, 0 = 7 bitu
+    constexpr uint32_t Lcr_Data_Size_Mask = 0x3;
+    constexpr uint32_t Lcr_Data_Size_8 = 0x3;
+    constexpr uint32_t Lcr_Data_Size_7 = 0x0;
+}
+
 CUART::CUART(CAUX& aux)
     : mAUX(aux), mOpened(false) {
     spinlock_init(&mOpenLock);
     spinlock_init(&mRx_Lock);
+}
+
+void CUART::Flush_Rx() {
+    mAUX.Set_Register(hal::AUX_Reg::MU_IIR, Iir_Clear_Rx_Fifo);
+
+    // zahodime bajty z RX FIFO, ktere uz v ni jsou; cteni MU_IO je odebira
+    for (uint32_t reads = 0; reads < Rx_Flush_Max_Reads; reads++) {
+        if (!(mAUX.Get_Register(hal::AUX_Reg::MU_LSR) & Lsr_Rx_Ready)) {
+            break;
+        }
+
+        mAUX.Get_Register(hal::AUX_Reg::MU_IO);
+    }
+
+    spinlock_lock(&mRx_Lock);
+    mRx_Head = 0;
+    mRx_Tail = 0;
+    spinlock_unlock(&mRx_Lock);
 }
 
 bool CUART::Open() {
@@ -36,7 +79,9 @@ bool CUART::Open() {
     }
 
     mAUX.Enable(hal::AUX_Peripherals::MiniUART);
-    mAUX.Set_Register(hal::AUX_Reg::MU_IIR, 0);
+    // zapis bitu 1 a 2 do MU_IIR vymaze RX a TX FIFO (BCM2835, AUX_MU_IIR: bit 1 = vymaz RX, bit 2 = vymaz TX),
+    // takze po predchozim otevreni nezustanou stare bajty v hardwarove fronte
+    mAUX.Set_Register(hal::AUX_Reg::MU_IIR, 0x6);
     mAUX.Set_Register(hal::AUX_Reg::MU_IER, 1);
     mAUX.Set_Register(hal::AUX_Reg::MU_MCR, 0);
     mAUX.Set_Register(hal::AUX_Reg::MU_CNTL, 3); // RX and TX enabled
@@ -63,6 +108,14 @@ bool CUART::Open() {
 void CUART::Close() {
     if (!mOpened) {
         return;
+    }
+
+    // pockame, nez se z TX FIFO odesle vsechno (posledni bajty by se jinak zahodily pri vypnuti periferie).
+    // Cekani je omezene, aby se Close nemohl zaseknout
+    for (uint32_t polls = 0; polls < Tx_Drain_Max_Polls; polls++) {
+        if (mAUX.Get_Register(hal::AUX_Reg::MU_LSR) & Lsr_Tx_Idle) {
+            break;
+        }
     }
 
     // zakazeme AUX periferii a preruseni
@@ -98,7 +151,12 @@ void CUART::Set_Char_Length(NUART_Char_Length len) {
         return;
     }
 
-    mAUX.Set_Register(hal::AUX_Reg::MU_LCR, (mAUX.Get_Register(hal::AUX_Reg::MU_LCR) & 0xFFFFFFFE) | static_cast<unsigned int>(len));
+    // errata BCM2835 - musi pro 8 bitu byt nastaven i bit 1 registru LCR, jako u 16550 (zapis 3);
+    // ostatni bity LCR se zachovaji
+    const uint32_t data_size = (len == NUART_Char_Length::Char_8) ? Lcr_Data_Size_8 : Lcr_Data_Size_7;
+    const uint32_t lcr = mAUX.Get_Register(hal::AUX_Reg::MU_LCR);
+
+    mAUX.Set_Register(hal::AUX_Reg::MU_LCR, (lcr & ~Lcr_Data_Size_Mask) | data_size);
 }
 
 NUART_Blocking_State CUART::Get_Blocking_State() {
@@ -131,6 +189,10 @@ void CUART::Set_Baud_Rate(NUART_Baud_Rate rate) {
     mAUX.Set_Register(hal::AUX_Reg::MU_BAUD, val);
 
     mAUX.Set_Register(hal::AUX_Reg::MU_CNTL, 3);
+
+    // bajty prijate na stare rychlosti jsou smeti (zmena napr 9600 -> 115200 pred READY). Open vola Set_Baud_Rate
+    // az po prepnuti pinu na ALT5, takze se tim zahodi i bajty prijate drive, nez byl pin pripojen
+    Flush_Rx();
 }
 
 void CUART::Write(char c) {
@@ -193,8 +255,15 @@ void CUART::Write_Hex(unsigned int num) {
 }
 
 void CUART::IRQ_Callback() {
-    // 0 == pending interrupt
-    if (mAUX.Get_Register(hal::AUX_Reg::MU_IIR) & 0b1) {
+    // Mini UART se obsluhuje polingem: _internal_irq_handler tuto funkci vola pri kazdem preruseni,
+    // a periodicke preruseni casovace ji tak vola casto. Bit pending v MU_IIR necteme - na skutecnem HW
+    // se nikdy nenastavi: MU_IER nastavujeme jen na 1 - bity 3:2 jsou pro prijem nutne,
+    // a preruseni UARTu je v kernelu povolene pod cislem 57 (PL011), ne pod 29 (Aux) (viz errata; AUX_MU_IER). 
+    // ZeroMate tyto chyby skryva:
+    // ma prohozene bity IER a jeho priznak TX pending zustava nastaveny, takze IIR by hlasilo preruseni trvale.
+    // Prijimaci FIFO ma 8 B; pri 115200 Bd se zaplni za zhruba 0.7 ms, coz je dost casu na to, aby ho poling vyprazdnil.
+    // Zapnuti IRQ 29 nebo IER = 0xD se nedela: v ZeroMate by se preruseni kvuli trvalemu TX pending vyvolavalo stale dokola.
+    if (!mOpened) {
         return;
     }
 

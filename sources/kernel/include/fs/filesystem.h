@@ -78,6 +78,8 @@ class IFile {
         virtual uint32_t Get_Capacity() const { return 0; };
         // true, pokud jedno Read vrati presne jeden cely Write (zpravu); proudove objekty (roura, UART) vraceji false
         virtual bool Preserves_Message_Boundaries() const { return false; };
+        // zahodi vsechna jeste neprectena data; true, pokud se to podarilo (soubor bez tohoto zustava po rozbiti proudu rozbity)
+        virtual bool Discard_Unread() { return false; };
         // zmeni nastaveni/ziska nastaveni souvisejici s danym souborem; ctlptr je vzdy specificka prepravka pro typ souboru
         virtual bool IOCtl(NIOCtl_Operation dir, void* ctlptr) { return false; };
         // vycka na udalost nad timto souborem (specificke pro danou implementaci)

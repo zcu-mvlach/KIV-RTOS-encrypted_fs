@@ -16,5 +16,8 @@
 #include "../../userspace/build/src_pipe_c_task.h"
 #include "../../userspace/build/src_pipe_d_task.h"
 #endif
+#ifdef DEMO_SET_UART
+#include "../../userspace/build/src_uart_task.h"
+#endif
 
 // az budeme umet cist SD kartu, tento soubor uplne zmizi

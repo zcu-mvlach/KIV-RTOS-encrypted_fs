@@ -29,6 +29,8 @@ class CPipe final : public IFile {
 
         virtual uint32_t Read(char* buffer, uint32_t num) override;
         virtual uint32_t Write(const char* buffer, uint32_t num) override;
+        // zahodi vsechna nactena data v roure (cteni za rozbitym zaznamem); nealokovana roura vraci false
+        virtual bool Discard_Unread() override;
         virtual bool Close() override;
         virtual bool Wait(uint32_t count) override;
         virtual bool Try_Wait_All_Reserve(uint32_t count) override;
