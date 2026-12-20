@@ -2,6 +2,26 @@
 
 Téma 2: šifrovací vrstva nad vstupem a výstupem souborů, včetně periferií. Řešení běží na Raspberry Pi Zero (BCM2835) s deskou KIV-DPP-02 a v emulátoru ZeroMate.
 
+## Obsah
+
+1. [Shrnutí a popis problému](#shrnuti)
+2. [Zapojení do systému](#zapojeni)
+   - [2.1 Rozšířený `open`](#open)
+   - [2.2 Dekorátor `CEncrypted_File`](#dekorator)
+   - [2.3 Kde a jak se šifruje](#tok)
+   - [2.4 Broadcast](#broadcast)
+   - [2.5 Roura](#roura)
+   - [2.6 UART](#uart)
+   - [2.7 TRNG a nonce](#trng)
+3. [Šifrování](#sifrovani)
+4. [Opravy jádra mimo šifrování](#opravy)
+5. [Testy a spuštění](#testy)
+6. [Omezení](#omezeni)
+7. [Závěr](#zaver)
+8. [Deklarace použití AI](#ai)
+
+<a id="shrnuti"></a>
+
 ## 1. Shrnutí a popis problému
 
 Úlohy si v KIV-RTOS posílají data přes broadcast kanály, roury a UART. Data jdou v otevřené podobě: kdokoli otevře stejný kanál, přečte je, a kdokoli do něj může zapsat.
@@ -16,12 +36,16 @@ Cíl:
 Řešení má tři části:
 
 1. **Zapojení do systému**: rozšířený `open` o možnost šifrování (userspace + kernel úroveň), dekorátor souboru (`CEncrypted_File`) s podporou šifrování (pro maximalizaci kompatibility předchozí code base) a podpora pro broadcast, rouru a UART.
-2. **Šifrování**: formát záznamu, rozhraní šifry, XOR (jen testovací) a ChaCha20-Poly1305. Popis je v kapitole 3.
+2. **Šifrování**: formát záznamu, rozhraní šifry, XOR (jen testovací) a ChaCha20-Poly1305. Popis je v [kapitole 3](#sifrovani).
 3. **Opravy jádra:** chyby původního KIV-RTOS, bez kterých řešení nefungovalo. Mění chování i pro stávající úlohy.
 
 Klíče jsou natvrdo v kódu (zadání nevyžaduje správu klíčů). KIV-RTOS nemá disk, proto se šifrují jen kanály.
 
+<a id="zapojeni"></a>
+
 ## 2. Zapojení do systému
+
+<a id="open"></a>
 
 ### 2.1 Rozšířený `open`
 
@@ -42,12 +66,14 @@ uint32_t f = open("SYS:bcast/a2b#64", NFile_Open_Mode::Write_Only, &params);
 
 - Bez třetího parametru (`nullptr`) nebo s `mode == None` jde o běžné otevření, takže stávající úlohy se nemění.
 - Jádro parametry i klíč nejdřív zkopíruje do své paměti a ověří:
-  - každý ukazatel musí ležet v paměti úlohy (`mem::Is_User_Range`) (více viz [kapitola 4](#4-opravy-jádra-mimo-šifrování));
+  - každý ukazatel musí ležet v paměti úlohy (`mem::Is_User_Range`) (více viz [kapitola 4](#opravy-soubory));
   - délka klíče musí být 1-32 B;
   - šifra musí být registrovaná a délka klíče musí odpovídat šifře.
 - Kopie klíče se v jádře po otevření vždy vynuluje, i při chybě.
 - Číslo za `#` je velikost **čistého textu**. Režii záznamu (XOR 20 B, ChaCha 32 B) přičte jádro samo: `#64` vytvoří kanál o 84 B.
 - Chybu čtení nebo zápisu (`Auth_Failed`, `Replay`, `Bad_Format`, `Too_Long`, …) úloha zjistí přes `ioctl(f, NIOCtl_Operation::Get_Last_Error, &code)`. `read` při chybě vrátí 0 a nevydá žádný čistý text.
+
+<a id="dekorator"></a>
 
 ### 2.2 Dekorátor `CEncrypted_File`
 
@@ -63,7 +89,7 @@ Dekorátor nezná konkrétní třídy, vše zjistí přes nové metody `IFile`:
 | Metoda | K čemu slouží | Broadcast | Roura | UART |
 |---|---|---|---|---|
 | `Get_Capacity()` | Největší záznam, který se vejde; 0 = nešifrovat (zařízení se odmítnou) | velikost kanálu | velikost roury | RX buffer (`CUART_BUF_SIZE`) |
-| <code>Preserves_Message&nbsp;<br> _Boundaries()` | Vrátí jedno čtení celou zprávu? | ano | ne (proud) | ne (proud) |
+| <code>Preserves_Message_&nbsp;<br>Boundaries()</code> | Vrátí jedno čtení celou zprávu? | ano | ne (proud) | ne (proud) |
 | `Get_Raw()` | Původní objekt pod dekorátorem (pro `wait`) | | | |
 | `Is_Owned_By_Handle()` | Smaže se objekt při zavření? | ne (sdílený - kernel pool) | ne (sdílený - kernel pool) | ano |
 | `Discard_Unread()` | Zahodí nepřečtená data | | ano | |
@@ -72,7 +98,43 @@ Dekorátor nezná konkrétní třídy, vše zjistí přes nové metody `IFile`:
 - **Nonce:** každé otevření dostane náhodný 8B prefix z TRNG, ke kterému se přidává 4B čítač. Nulový prefix nebo dvě stejná slova z TRNG se odmítnou.
 - **`wait`:** když dekorátor drží dešifrovaný text, který úloha ještě nepřečetla, hlásí „připraveno“ hned. Jinak se zeptá původního souboru.
 
-### 2.3 Broadcast
+<a id="tok"></a>
+
+### 2.3 Kde a jak se šifruje
+
+Šifruje a dešifruje jen dekorátor, v jádře operačního systému, uvnitř SWI `write` a `read` (`sources/kernel/src/fs/encrypted_file.cpp`). Úloha ani ovladač kanálu o šifře nevědí. Šifru dekorátor volá přes rozhraní `IRecord_Cipher` (popis v [kapitole 3](#sifrovani)).
+
+**`write(f, text, n)` → `CEncrypted_File::Write`:**
+
+1. Kontroly: handle je otevřený pro zápis, `n > 0`, `n` se vejde do kanálu (jinak `Too_Long`), buffer leží v paměti úlohy (`Is_User_Range`).
+2. `Encrypt(kontext, AAD, text)` vytvoří záznam v bufferu jádra: hlavička, nonce (prefix handlu + čítač), šifrový text, tag. Čítač se při každém zápisu zvýší, takže se nonce neopakuje.
+3. Celý záznam se zapíše do původního souboru (`mInner->Write`). Když neodejde celý, zápis vrátí 0 s `Io_Error`.
+4. Úloze se vrátí `n` (počet bajtů čistého textu, ne záznamu).
+
+**`read(f, buf, n)` → `CEncrypted_File::Read`:**
+
+1. Pokud v jádře zbyl čistý text z minulého záznamu, vrátí se rovnou on.
+2. Jinak se přečte nový záznam:
+   - broadcast: jedno čtení = celý záznam;
+   - roura, UART: hlavička → délka → zbytek záznamu ([2.5](#roura)); UART navíc odmítne vlastní záznam desky ([2.6](#uart)).
+3. `Decrypt(kontext, AAD, záznam)` ověří tag a čítač (replay). Až potom vznikne čistý text, v bufferu jádra.
+4. Do `buf` se zkopíruje nejvýš `n` bajtů. Zbytek čeká na další `read`. Přečtený text se v jádře vynuluje.
+5. Při jakékoli chybě vrátí `read` 0, úloha nedostane ani kousek textu a buffery se vynulují.
+<!-- Aby byl codeblock na nové straně a nebyl přerušen -->
+<div style="page-break-after: always;"></div>
+
+```text
+úloha A:  write("ahoj")
+jádro A:  Encrypt(AAD, "ahoj") → [hlavička | nonce | šifrový text | tag]
+kanál:    přenese záznam (vidí jen šifrový text)
+jádro B:  Decrypt: tag a čítač v pořádku? → "ahoj"
+úloha B:  read() → "ahoj"
+úloha C:  read() bez klíče → celý záznam (šifrový text)
+```
+
+<a id="broadcast"></a>
+
+### 2.4 Broadcast
 
 Kanál drží vždy jen poslední zprávu a každý čtenář ji dostane celou. Jedna zpráva je proto jeden záznam a čte se jedním `read`.
 
@@ -81,7 +143,9 @@ Co bylo potřeba přidat:
 - `Get_Capacity()` a `Preserves_Message_Boundaries() = true`.
 - Úloha bez klíče (C) může číst stejný kanál souběžně. Broadcast to umožňuje, roura ne.
 
-### 2.4 Roura
+<a id="roura"></a>
+
+### 2.5 Roura
 
 Roura je proud bajtů. Jeden `read` může vrátit jen část záznamu, nebo konec jednoho a začátek dalšího.
 
@@ -94,87 +158,128 @@ Co bylo potřeba přidat:
   - `read` vrátí 0 s `Bad_Format` a roura zahodí všechna nepřečtená data (`CPipe::Discard_Unread`). Zablokovaný zapisovatel se probudí a další celý záznam projde. Záznamy, které čekaly za špatnou hlavičkou, se ztratí.
 - **Omezení:** jeden čtenář a jeden šifrovaný zapisovatel na rouru. Čtenář bez klíče by bral záznamy skutečnému čtenáři.
 
-### 2.5 UART
+<a id="uart"></a>
+
+### 2.6 UART
 
 UART je také proud. Navíc je to jediný obousměrný handle a druhou stranou je PC (skript `misc/uart_peer/uart_peer.py`).
 
 Co bylo potřeba přidat:
 
-- `CUART_File::Get_Capacity()` vrací velikost RX bufferu; záznamy se skládají stejně jako u roury.
+- `CUART_File::Get_Capacity()` vrací velikost RX bufferu; záznamy se skládají stejně jako u [roury](#roura).
 - **Odraz:** obě strany mají stejný klíč i AAD (`DEV:uart/0`). Kdyby PC poslalo desce zpět její vlastní záznam, prošel by. Dekorátor proto odmítne záznam s vlastním prefixem nonce jako `Replay`.
 - **Sada úloh `uart` nespouští logger,** protože UART smí mít otevřený jen jedna úloha.
 - **Handshake:** deska po každém otevření pošle `READY` a PC odpoví `HELLO`. PC posílá `HELLO` i po 2 s ticha, takže nezáleží na tom, kdo startuje dřív.
 - **Špatná hlavička:** UART nemá `Discard_Unread`, takže deska UART zavře a znovu otevře. Otevření vyprázdní příjem.
-- **Opravy UART pro skutečný hardware** (v ZeroMate fungovalo i bez nich):
+- **Opravy UART pro skutečný hardware** (v ZeroMate fungovalo i bez nich). Zdroje: [BCM2835 ARM Peripherals](https://www.raspberrypi.org/app/uploads/2012/02/BCM2835-ARM-Peripherals.pdf) (kap. 2 Auxiliaries, kap. 7 Interrupts) a [BCM2835 errata](https://elinux.org/BCM2835_datasheet_errata):
 
 | Problém | Co se dělo | Oprava |
 |---|---|---|
-| Příznak přerušení mini UARTu se na HW nenastaví (errata; jádro navíc povoluje IRQ 57 místo 29) | Deska nepřijala nic, PC donekonečna posílalo `HELLO` | RX se čte při každém přerušení bez kontroly `MU_IIR`, dokud `MU_LSR` hlásí data |
-| Obsluha časovače může přepnout úlohu dřív, než se obslouží UART | RX FIFO (8 B, asi 0,7 ms při 115200 Bd) přeteklo, deska občas neodpověděla | V obsluze IRQ se UART čte před časovačem |
+| Příznak přerušení mini UARTu se na HW nenastaví ([errata](https://elinux.org/BCM2835_datasheet_errata)); jádro navíc povoluje IRQ 57 místo 29 ([Peripherals](https://www.raspberrypi.org/app/uploads/2012/02/BCM2835-ARM-Peripherals.pdf), kap. 7.5) | Deska nepřijala nic, PC donekonečna posílalo `HELLO` | RX se čte při každém přerušení bez kontroly `MU_IIR`, dokud `MU_LSR` hlásí data |
+| Obsluha časovače může přepnout úlohu dřív, než se obslouží UART | RX FIFO (8 B, [Peripherals](https://www.raspberrypi.org/app/uploads/2012/02/BCM2835-ARM-Peripherals.pdf) kap. 2.2; asi 0,7 ms při 115200 Bd) přeteklo, deska občas neodpověděla | V obsluze IRQ se UART čte před časovačem |
 | `Close` vypnul UART, i když TX FIFO ještě vysílalo | Konec záznamu se usekl, PC dostalo poškozený záznam | `Close` počká (omezeně), až je vysílač prázdný |
 | Po změně rychlosti (9600 → 115200) a před přepnutím pinů zůstalo v RX smetí | První záznam měl špatnou hlavičku a deska se zacyklila | `Open` vyprázdní FIFO; po každé změně rychlosti se vyprázdní RX FIFO i buffer |
-| Původní kód nastavoval jen bit 0 `LCR`; podle errat potřebuje 8bitový režim bity 1:0 = 3 | Fungovalo jen proto, že bit 1 nechal nastavený bootloader | `LCR` = 3 pro 8 bitů |
-| Úlohy sos, oled, counter a tilt volají ovladače I2C/GPIO v SWI s vypnutými přerušeními | Během jejich čekání se UART nečetl a bajty se ztrácely (`wait auth`, `wait fmt`) | Sada úloh `uart` spouští jen `init` a `uart_task` |
+| Původní kód nastavoval jen bit 0 `LCR`; podle [errat](https://elinux.org/BCM2835_datasheet_errata) potřebuje 8bitový režim bity 1:0 = 3 | Fungovalo jen proto, že bit 1 nechal nastavený bootloader | `LCR` = 3 pro 8 bitů |
+| Úlohy sos, oled, counter a tilt volají ovladače I2C/GPIO v SWI s vypnutými přerušeními | Během jejich čekání se UART nečetl, RX FIFO přeteklo a ze záznamu od PC zmizely bajty. Deska pak záznam odmítla (nesedí tag → `Auth_Failed`, rozpadlá hlavička → `Bad_Format`) a místo odpovědi poslala PC chybu; PC vypsalo `board: wait auth` nebo `board: wait fmt` a dál čekala na `HELLO`, takže demo nezačalo | Sada úloh `uart` spouští jen `init` a `uart_task` |
 
-### 2.6 TRNG a nonce
+<a id="trng"></a>
+
+### 2.7 TRNG a nonce
 
 - Prefix nonce se bere z hardwarového generátoru (TRNG). Ten se musí po zapnutí nejdřív zahřát: první čísla jsou méně náhodná a shodný prefix by znamenal opakování nonce.
 - Zahřátí se dřív spouštělo při prvním šifrovaném `open`. To běží v SWI s vypnutými přerušeními, takže deska na HW zamrzla.
 - Kvůli tomu ho nyní spouští `CEncrypted_File::Prepare_Nonce_Source()` při bootu (`sources/kernel/src/main.cpp`), před plánovačem, kdy ještě nic jiného neběží. Generátor zůstane zapnutý.
 - Když zahřátí vyprší limit, generátor běží dál (`mWarming`) a další otevření zahřátí dokončí, místo aby začínalo od nuly.
 
+**Čekací limity** (`sources/kernel/src/drivers/trng.cpp`). Manuál BCM2835 TRNG nepopisuje. Registry TRNG (`Status[31:24]` = počet připravených čísel, 0x40000 zahozených čísel na začátku) proto bereme z původního ovladače KIV-RTOS a z ovladače v Linuxu ([`bcm2835-rng.c`](https://github.com/torvalds/linux/blob/master/drivers/char/hw_random/bcm2835-rng.c): `RNG_WARMUP_COUNT 0x40000`, `num_words = rng_readl(priv, RNG_STATUS) >> 24`). Čekací limity jsou náš odhad, ne změřené hodnoty. Jak čekání funguje:
+
+- Jádro během čekání neměří čas. Ve smyčce se jen ptá generátoru: „Máš už připravené náhodné číslo?“ Odpověď je v registru `Status`: horních 8 bitů (31–24) říká, kolik čísel je připraveno.
+- Limit říká, **kolikrát se jádro zeptá**, než to vzdá. Například 0x100000 ≈ milion dotazů.
+- Kolik trvá jeden dotaz na desce, nebylo měřeno. 
+
+| Konstanta | Hodnota | Proč tato |
+|---|---|---|
+| `TRNG_Warmup_Count` | 0x40000 slov | Převzato z původního ovladače: tolik prvních slov generátor zahodí |
+| `TRNG_Warmup_Wait_Attempts` | 0x4000000 čtení (asi 67 mil.) | Zahřátí odhadnuté na asi 9 s (0x40000 × 32 bitů ≈ 8,4 Mbit při asi 1 Mbit/s). Limit je řádově velký, aby zahřátí při bootu stihlo doběhnout, ale konečný, aby rozbitý generátor nezamrazil boot navždy. Když nestačí, pokračuje `mWarming` |
+| `TRNG_Word_Wait_Attempts` | 0x100000 čtení (asi 1 mil.) | Jedno slovo po zahřátí trvá jen desítky µs. Limit je s velkou rezervou, ale konečný, protože se čeká v SWI s vypnutými přerušeními |
+| `Nonce_Prefix_Attempts` (`encrypted_file.cpp`) | 4 pokusy | Nulový prefix nebo dvě stejná slova jsou u funkčního generátoru téměř nemožné; 4 pokusy stačí a rozbitý generátor rychle skončí chybou `open` |
+
+V ZeroMate je TRNG připravený hned, takže tam se limity nikdy neuplatní.
+
+<a id="sifrovani"></a>
+
 ## 3. Šifrování
 
 *(Doplní Bc. Patejtl: formát záznamu, rozhraní `IRecord_Cipher`, XOR a ChaCha20-Poly1305, pořadí kontrol při dešifrování, testy šifer.)*
 
+<a id="opravy"></a>
+
 ## 4. Opravy jádra mimo šifrování
 
-Chyby původního KIV-RTOS, které šifrovaná vrstva odhalila nebo potřebovala opravit. Mění vnitřní chování i pro stávající úlohy; jejich rozhraní zůstává stejné.
+Chyby původního KIV-RTOS, které šifrovaná vrstva odhalila nebo potřebovala opravit. Mění vnitřní chování i pro stávající úlohy; jejich rozhraní zůstává stejné. Sloupec **Proč pro zadání** říká, proč bez opravy šifrovaná vrstva nebo demo nefungovaly.
+
+<a id="opravy-soubory"></a>
 
 ### 4.1 Soubory a handly
 
-| Kde | Před opravou | Příklad | Po opravě |
-|---|---|---|---|
-| `CFilesystem::Open` | Neexistující část cesty → dereference nulového ukazatele | `open("SYS:neni/x")` četl z adresy 0 | Vrátí neplatný handle; segment delší než 15 znaků se odmítne |
-| SWI pro soubory | Kontrola `handle > 16` místo `>= 16` | `read(16, …)` sáhl za konec tabulky handlů | Handle 16 se odmítne ve všech SWI |
-| `open` při plné tabulce | Soubor se otevřel, nevešel se do tabulky a pak se `delete`, i když byl ze sdíleného poolu (roura, broadcast) | 17. otevření roury zničilo haldu | Volný slot se hledá **před** otevřením, takže neúspěšné otevření nic neuklízí |
-| `close` a ukončení úlohy | Jen `Close()`, objekty UARTu se nikdy nemazaly | Každé otevření UARTu nechalo v paměti objekt | Jedno pravidlo `Release_Opened_File`: smažou se jen objekty patřící handlu (UART, dekorátor), sdílené ne |
-| UART objekt | Po smazání v ovladači zůstal ukazatel na čekající soubor | Přerušení by notifikovalo uvolněnou paměť | `Close` se nejdřív od ovladače odpojí |
-| Kopírování cesty v `open` | Jádro četlo cestu přímo z paměti úlohy | Špatný ukazatel = čtení odkudkoli | Cesta se pro každé `open` zkopíruje a ověří (`Is_User_Range`, ukončovací nula v bufferu) |
+<!-- Aby nebyla tabulka dělená stránkami -->
+<div style="page-break-after: always;"></div>
+
+| Kde | Před opravou | Příklad | Po opravě | Proč pro zadání |
+|---|---|---|---|---|
+| `CFilesystem::Open` | Neexistující část cesty → dereference nulového ukazatele | `open("SYS:neni/x")` četl z adresy 0 | Vrátí neplatný handle; segment delší než 15 znaků se odmítne | Šifrované `open` jde stejnou funkcí; špatná cesta od úlohy nesmí shodit jádro |
+| SWI pro soubory | Kontrola `handle > 16` místo `>= 16` | `read(16, …)` sáhl za konec tabulky handlů | Handle 16 se odmítne ve všech SWI | Za tabulkou by jádro volalo neplatný objekt místo dekorátoru |
+| `open` při plné tabulce | Soubor se otevřel, nevešel se do tabulky a pak se `delete`, i když byl ze sdíleného poolu (roura, broadcast) | 17. otevření roury zničilo haldu | Volný slot se hledá **před** otevřením, takže neúspěšné otevření nic neuklízí | Demo otevírá hodně kanálů a tokenů (sada `pipe` 13 rour); s dekorátorem by se navíc mazaly dva objekty |
+| `close` a ukončení úlohy | Jen `Close()`, objekty UARTu se nikdy nemazaly | Každé otevření UARTu nechalo v paměti objekt | Jedno pravidlo `Release_Opened_File`: smažou se jen objekty patřící handlu (UART, dekorátor), sdílené ne | Dekorátor vzniká při každém šifrovaném `open`; při zavření se musí smazat a vynulovat klíč, ale sdílený kanál ne |
+| UART objekt | Po smazání v ovladači zůstal ukazatel na čekající soubor | Přerušení by notifikovalo uvolněnou paměť | `Close` se nejdřív od ovladače odpojí | Demo UART zavírá a znovu otevírá (po špatné hlavičce), takže se objekt opravdu maže |
+| Kopírování cesty v `open` | Jádro četlo cestu přímo z paměti úlohy | Špatný ukazatel = čtení odkudkoli | Cesta se pro každé `open` zkopíruje a ověří (`Is_User_Range`, ukončovací nula v bufferu) | Z cesty vzniká AAD; jádro ji musí mít ověřenou ve své paměti, stejně jako klíč |
+
+<a id="opravy-cekani"></a>
 
 ### 4.2 Čekání (`wait`, `wait_all`)
 
-| Kde | Před opravou | Příklad | Po opravě |
-|---|---|---|---|
-| `Notify_Process` | Porovnával adresu handlu s objektem, který notifikoval | U šifrovaného handlu se adresy liší (dekorátor ≠ kanál), takže `wait_all` nepoznal, který handle je připraven | Porovnává `Get_Raw()` a jen handly z aktuální `wait_all` sady |
-| <code>CBroadcast_Channel::&nbsp;<br> Wait</code> | Po probuzení nezamkl mutex znovu; když zpráva už byla, vrátil se se zamčeným mutexem | Další zápis do kanálu se zablokoval navždy | Mutex se po každém probuzení zamkne a před návratem odemkne |
-| <code>CBroadcast_Channel::&nbsp;<br> Try_Wait_All_Reserve</code> | Bez zámku | Souběh se zápisem | Pod zámkem |
+| Kde | Před opravou | Příklad | Po opravě | Proč pro zadání |
+|---|---|---|---|---|
+| `Notify_Process` | Porovnával adresu handlu s objektem, který notifikoval | U šifrovaného handlu se adresy liší (dekorátor ≠ kanál), takže `wait_all` nepoznal, který handle je připraven | Porovnává `Get_Raw()` a jen handly z aktuální `wait_all` sady | Bez toho `wait`/`wait_all` na šifrovaném handlu nefunguje |
+| <code>CBroadcast_Channel::&nbsp;<br> Wait</code> | Po probuzení nezamkl mutex znovu; když zpráva už byla, vrátil se se zamčeným mutexem | Další zápis do kanálu se zablokoval navždy | Mutex se po každém probuzení zamkne a před návratem odemkne | Demo na kanálech čeká opakovaně (tokeny, 4 kola); po prvním čekání se zastavilo |
+| <code>CBroadcast_Channel::&nbsp;<br> Try_Wait_All_Reserve</code> | Bez zámku | Souběh se zápisem | Pod zámkem | B, C a D čtou stejný kanál, zatímco A zapisuje |
+
+<a id="opravy-kanaly"></a>
 
 ### 4.3 Broadcast a roura
 
-| Kde | Před opravou | Příklad | Po opravě |
-|---|---|---|---|
-| `CBroadcast_Channel::Reset` | Při prvním vytvoření nenastavil `mSize` (zůstalo 0) | Zápis do nového kanálu se ořízl na 0 B | `mSize` odpovídá bufferu vždy |
-| `CPipe::Reset` | Kurzory čtení a zápisu zůstaly po minulém použití | Znovu použitá roura začala uprostřed bufferu | Kurzory se vynulují |
-| `CPipe::Read(0)`, `Write(0)` | Čekaly na data nebo místo | `read(f, buf, 0)` zablokoval úlohu | Vrátí 0 hned; stejně u nealokované roury |
-| `CPipe::Write` větší než roura | Čekal na místo, které nikdy nebude | Zápis 17 B do 16B roury visel navždy | Vrátí 0 hned |
+| Kde | Před opravou | Příklad | Po opravě | Proč pro zadání |
+|---|---|---|---|---|
+| `CBroadcast_Channel::Reset` | Při prvním vytvoření nenastavil `mSize` (zůstalo 0) | Zápis do nového kanálu se ořízl na 0 B | `mSize` odpovídá bufferu vždy | Oříznutý záznam neprojde ověřením, první zpráva by vždy selhala |
+| `CPipe::Reset` | Indexy čtení a zápisu (`mRead_Cur`, `mWrite_Cur`) zůstaly po minulém použití | Znovu použitá roura začala uprostřed bufferu | Indexy se vynulují | Šifrovaná roura musí začínat hlavičkou; posunutý začátek = `Bad_Format` |
+| `CPipe::Read(0)`, `Write(0)` | Čekaly na data nebo místo | `read(f, buf, 0)` zablokoval úlohu | Vrátí 0 hned; stejně u nealokované roury | Dekorátor čte záznam po částech; žádné volání nesmí úlohu zablokovat navždy |
+| `CPipe::Write` větší než roura | Čekal na místo, které nikdy nebude | Zápis 17 B do 16B roury visel navždy | Vrátí 0 hned | Záznam je o režii větší než text; příliš velký zápis musí skončit chybou, ne zablokováním |
+
+<a id="opravy-pamet"></a>
 
 ### 4.4 Paměť a TRNG
 
-| Kde | Před opravou | Příklad | Po opravě |
-|---|---|---|---|
-| Halda (`Alloc`) | Velikosti se nezaokrouhlovaly | 13B kopie AAD posunula další objekty na lichou adresu; ARM1176 pak při `LDM`/`STRD` spadl (ZeroMate to nemodeluje) | Velikost se zaokrouhlí na násobek 8 |
-| Halda (`Free`) | Při slučování posledního bloku zapsal přes nulový ukazatel | Zápis na adresu 0 | Ošetřeno |
-| TRNG neotevřený | `Get_Random_Number` vracel konstantu 4 | Prefix nonce by byl vždy stejný | Šifrovací vrstva používá `Get_Checked_Random_Number`: čeká na připravené slovo s limitem a odmítne dvě stejná slova po sobě |
-| TRNG `Open` | Každé otevření generátor restartovalo a čekalo na zahřátí | Šifrované otevření na desce vypršelo | Zahřívá se jen první otevření, další jen počítají; viz 2.6 |
+| Kde | Před opravou | Příklad | Po opravě | Proč pro zadání |
+|---|---|---|---|---|
+| Halda (`Alloc`) | Velikosti se nezaokrouhlovaly | 13B kopie AAD posunula další objekty na lichou adresu; ARM1176 pak při `LDM`/`STRD` spadl (ZeroMate to nemodeluje) | Velikost se zaokrouhlí na násobek 8 | Dekorátor alokuje AAD a buffery různých délek; na desce to shodilo demo |
+| Halda (`Free`) | Při slučování posledního bloku zapsal přes nulový ukazatel | Zápis na adresu 0 | Ošetřeno | Dekorátor alokuje a uvolňuje paměť při každém `open`/`close` |
+| TRNG neotevřený | `Get_Random_Number` vracel konstantu 4 | Prefix nonce by byl vždy stejný | Šifrovací vrstva používá `Get_Checked_Random_Number`: čeká na připravené slovo s limitem a odmítne dvě stejná slova po sobě | Stejný prefix znamená opakování nonce, a to šifru prolomí |
+| TRNG `Open` | Každé otevření generátor restartovalo a čekalo na zahřátí | Šifrované otevření na desce vypršelo | Zahřívá se jen první otevření, další jen počítají; viz [2.7](#trng) | Každé šifrované `open` bere prefix z TRNG |
+
+<a id="opravy-logger"></a>
 
 ### 4.5 Logger a ostatní úlohy
 
-| Kde | Před opravou | Po opravě |
-|---|---|---|
-| Logger: parametry UARTu | `blocking_state` neinicializovaný, takže režim byl náhodný | Nastaven na `Blocking` |
-| Logger: výpis | Kusy z roury se vypisovaly, jak přišly; zprávy se slévaly | Jedna zpráva = jeden řádek `[ <tick>]: <zpráva>`; konec zprávy je `\n` nebo `\0` |
-| tilt | `"Tilt UP"` bez ukončovací nuly | Nula je součástí zprávy |
+| Kde | Před opravou | Po opravě | Proč pro zadání |
+|---|---|---|---|
+| Logger: parametry UARTu | `blocking_state` neinicializovaný, takže režim byl náhodný | Nastaven na `Blocking` | Výsledky testů sad `bcast` a `pipe` se čtou z logu |
+| Logger: výpis | Kusy z roury se vypisovaly, jak přišly; zprávy se slévaly | Jedna zpráva = jeden řádek `[ <tick>]: <zpráva>`; konec zprávy je `\n` nebo `\0` | Slité zprávy testů se nedaly vyhodnotit |
+| tilt | `"Tilt UP"` bez ukončovací nuly | Nula je součástí zprávy | Bez nuly logger zprávu slil s další |
+
+<a id="testy"></a>
+
+<!-- Aby codeblock nebyl rozdělen -->
+<div style="page-break-after: always;"></div>
 
 ## 5. Testy a spuštění
 
@@ -216,7 +321,17 @@ python3 misc/uart_peer/uart_peer.py --self-test
 # kontrola formátu záznamu a XOR v PC skriptu bez desky
 ```
 
-### 5.3 Sada úloh `bcast`
+### 5.3 Řízení pořadí
+
+Úlohy běží souběžně, ale testy potřebují pevné pořadí: broadcast drží jen poslední zprávu, takže A nesmí přepsat záznam, dokud ho nepřečtou všichni čtenáři. Pořadí drží:
+
+- **blokující `read`:** čtenář čeká, až zpráva přijde (ping-pong v testech 0 a 1);
+- **tokeny:** malé kanály (`#4`, bez šifry). Úloha po svém kroku zapíše token, další úloha na něj čeká blokujícím `read` a teprve pak pokračuje. Každý token se v kole jednou zapíše a jednou přečte, takže se nic nezasekne;
+  - `bcast`: `b_ok` (B → C), `c_ok` (C → D), `d_ok` (D → A), `f_ok` (B → A);
+  - `pipe`: `t_c`, `t_d`, `t_f`, `t_j`;
+- **`uart`:** dotaz a odpověď. Deska pošle krok, PC odpoví, deska teprve pak pokračuje.
+
+### 5.4 Sada úloh `bcast`
 
 Úlohy A, B (klíč K), C (bez klíče) a D (špatný klíč); každý test má 4 kola.
 
@@ -226,9 +341,9 @@ python3 misc/uart_peer/uart_peer.py --self-test
 | 2 | A zapíše záznam do `rec`; B ho přečte s klíčem, C bez klíče, D se špatným klíčem | `B recv X`, `C raw <délka> <hex>`, `D fail auth` |
 | 3 | C zkopíruje záznam z `rec` do `fwd`, B ho čte s klíčem K | `C copy <délka>`, `B fwd fail auth` (AAD jiného kanálu) |
 
-Konec: `----- Broadcast demo done -----`. Pořadí drží tokeny `b_ok`, `c_ok`, `d_ok`, `f_ok`.
+Konec: `----- Broadcast demo done -----`.
 
-### 5.4 Sada úloh `pipe`
+### 5.5 Sada úloh `pipe`
 
 | Test | Co se děje | Očekávaný log |
 |---|---|---|
@@ -240,7 +355,9 @@ Konec: `----- Broadcast demo done -----`. Pořadí drží tokeny `b_ok`, `c_ok`,
 
 Konec: `----- Pipe demo done -----`. Test 4 ukazuje, že se roura po špatné hlavičce obnoví sama.
 
-### 5.5 Sada úloh `uart`
+<a id="test-uart"></a>
+
+### 5.6 Sada úloh `uart`
 
 Deska a PC (`uart_peer.py`), stejný klíč na obou stranách:
 
@@ -255,10 +372,18 @@ Deska a PC (`uart_peer.py`), stejný klíč na obou stranách:
 
 PC u každého záznamu vypíše `raw <hex>` (šifrový text) a pak `board: <text>`.
 
-### 5.6 Výsledky
+**Proč sada `uart` nejde otestovat v ZeroMate:**
+
+- Sériový terminál ZeroMate má jen textové pole. Odešle napsané znaky do první nuly a vždy přidá konec řádku. Záznam je ale binární (nonce, tag, nulové bajty).
+- Každý záznam závisí na náhodném prefixu nonce a na čítači, takže ho musí spočítat program až za běhu. ZeroMate nenabízí sériový port, ke kterému by se připojil `uart_peer.py`.
+- Hlavní opravy UARTu ([2.6](#uart)) řeší chování skutečného HW (příznak přerušení, přetečení FIFO), které ZeroMate nemodeluje. Emulátor by je stejně neověřil.
+
+### 5.7 Výsledky
 
 - Deska KIV-DPP-02: sady `bcast` (testy 1-3), `pipe` (testy 0-4) a `uart` (celé demo, opakovaně) prošly.
-- ZeroMate: sady `bcast` (testy 1-3) a `pipe` (testy 0-3) prošly. Test 4 je zatím ověřený jen na desce. Sada `uart` je určená pro desku.
+- ZeroMate: sady `bcast` (testy 1-3) a `pipe` (testy 0-3) prošly. Test 4 je zatím ověřený jen na desce. Sada `uart` je určená pro desku ([5.6](#test-uart)).
+
+<a id="omezeni"></a>
 
 ## 6. Omezení
 
@@ -268,13 +393,17 @@ PC u každého záznamu vypíše `raw <hex>` (šifrový text) a pak `board: <tex
 - Roura: jeden čtenář. Po špatné hlavičce se ztratí záznamy čekající za ní.
   - Vzácný případ: když cizí bajty náhodou tvoří platnou hlavičku, čtenář čeká na zbytek takového záznamu. Pokud mezitím nic nepřijde, čeká navždy. Ale prakticky téměř nemožné.
 - UART nemá resynchronizaci. Po handshaku rozbitý proud ukončí PC skript a obě strany je nutné restartovat.
-- V sadě `uart` neběží logger a ostatní úlohy (viz 2.5).
+- V sadě `uart` neběží logger a ostatní úlohy (viz [2.6](#uart)).
 - Kvalita náhodnosti TRNG na HW ani doba zahřátí nejsou změřené.
 - Ochrana proti replay platí jen po dobu otevření handlu; po znovuotevření historie zmizí.
+
+<a id="zaver"></a>
 
 ## 7. Závěr
 
 *(Doplní tým.)*
+
+<a id="ai"></a>
 
 ## 8. Deklarace použití AI
 
