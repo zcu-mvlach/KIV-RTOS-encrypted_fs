@@ -9,8 +9,11 @@ Skript cte zaznamy z UARTu, overuje tag a citac, odmita vlastni prefix (odraz) a
 HELLO na zacatku, PONG na PING, zaznam se spatnym klicem na T2, znovu PONG na T3 a zpetny odraz T4.
 Kazdy zaznam vypise jako `raw <hex>` (to vidi utocnik) a `board: <text>` (plaintext). Klic se nikdy nevypisuje.
 
-Handshake: dokud deska neposle prvni platny zaznam, skript posila HELLO kazde 2 s a smeti na lince zahodi
-(tcflush). Po handshaku se chyba proudu bere jako konec (rozbity proud se neda resynchronizovat).
+Handshake: deska po kazdem otevreni UARTu posle "READY" a skript na to hned posle HELLO. Dokud neprijde prvni
+PING, skript posila HELLO pri startu a po READY; pred PING ho posle znovu, kdyz na lince 2 s nic neprislo
+a od posledniho HELLO uplynuly take 2 s (smeti na lince zahodi tcflush). Po PING se handshake ukonci, prefix desky
+se zamkne a chyba proudu se bere jako konec (rozbity proud se neda resynchronizovat). Pred handshakem novy prefix
+desky znamena nove otevreni UARTu, takze citac zacina znovu.
 Po zprave "UART demo done" se plaintext konzole rozdeli na radky podle '\\0' a '\\n' a kazdy vypise zvlast.
 
 POZOR: sifra je XOR test suite z TM2 (xor_cipher.cpp). NENI bezpecna; slouzi jen k demu formatu zaznamu,
@@ -66,10 +69,11 @@ WRONG_KEY = bytes(range(32))
 # --- protokol a casovani ---
 
 HELLO_TEXT = b"HELLO"
+READY_TEXT = b"READY"                  # deska po kazdem otevreni UARTu
 PING_PREFIX = b"PING "
 PONG_PREFIX = b"PONG "
 DONE_TEXT = b"UART demo done"          # po tomto zaznamu deska posila konzoli (log roura)
-HELLO_RESEND_SECONDS = 2               # HELLO se opakuje, dokud deska neposle prvni platny zaznam
+HELLO_RESEND_SECONDS = 2               # pred PING: HELLO po tolika sekundach ticha na lince (a od posledniho HELLO)
 SILENCE_HINT_SECONDS = 10              # po tolika sekundach ticha se vypise napoveda
 POLL_SECONDS = 1                       # jak casto se kontroluje casovac, kdyz na port nic netece
 
@@ -217,8 +221,9 @@ class Peer:
         self._prefix = _new_prefix()
         self._counter = 0
         self._last_board_counter: int | None = None
+        self._board_prefix: bytes | None = None    # prefix desky; pred handshakem se meni s novym otevrenim
         self._pong_record: bytes | None = None
-        self._handshake_done = False    # true od prvniho platneho zaznamu desky
+        self._handshake_done = False    # true od prvniho PING desky
         self._console_mode = False      # true po zaznamu "UART demo done"
         self._last_hello = 0.0
         self._last_activity = time.monotonic()
@@ -255,9 +260,11 @@ class Peer:
         self._last_hello = time.monotonic()
 
     def _run_timers(self) -> None:
-        """Opakovani HELLO v handshakeu a napoveda pri tichu na lince."""
+        """Opakovani HELLO pred handshakem a napoveda pri tichu na lince."""
         now = time.monotonic()
-        if not self._handshake_done and now - self._last_hello >= HELLO_RESEND_SECONDS:
+        line_silent = now - self._last_activity >= HELLO_RESEND_SECONDS
+        hello_is_old = now - self._last_hello >= HELLO_RESEND_SECONDS
+        if not self._handshake_done and line_silent and hello_is_old:
             self._send_hello()
 
         silent_seconds = now - self._last_activity
@@ -290,7 +297,7 @@ class Peer:
         return header + rest
 
     def _flush_junk(self, reason: str) -> None:
-        """V handshakeu zahodi vsechny bajty na lince; HELLO se pak opakuje samo."""
+        """V handshakeu zahodi vsechny bajty na lince (tcflush); HELLO se pak opakuje samo."""
         termios.tcflush(self._fd, termios.TCIFLUSH)
         _say(f"junk before handshake, flushing input ({reason})")
 
@@ -298,20 +305,32 @@ class Peer:
         """Overi zaznam od desky a vypise ho; pak reaguje na protokol. Vraci True, kdyz byl zaznam prijat."""
         _say(f"raw {raw.hex()}")
 
-        if raw[HEADER_LEN:HEADER_LEN + PREFIX_LEN] == self._prefix:
+        prefix = raw[HEADER_LEN:HEADER_LEN + PREFIX_LEN]
+        if prefix == self._prefix:
             _say("rejected: reflected record with our own nonce prefix")
             return False
 
+        # po handshaku je prefix desky zamceny; zaznam s cizim prefixem je replay
+        new_board_prefix = prefix != self._board_prefix
+        if self._handshake_done and new_board_prefix:
+            _say("rejected: replay")
+            return False
+
+        # pred handshakem novy prefix znamena nove otevreni UARTu na desce: citac se bere od nuly
+        last_counter = None if new_board_prefix else self._last_board_counter
         try:
-            plain, counter = decrypt(DEMO_KEY, raw, self._last_board_counter)
+            plain, counter = decrypt(DEMO_KEY, raw, last_counter)
         except RecordError as error:
             _say(f"rejected: {error.reason}")
             return False
 
-        self._handshake_done = True
+        # prefix a citac se meni az po overeni tagu; odmitnuty zaznam nemeni stav
+        self._board_prefix = prefix
         self._last_board_counter = counter
         if plain == DONE_TEXT:
             self._console_mode = True
+        if plain.startswith(PING_PREFIX):
+            self._handshake_done = True
         self._print_board_text(plain)
         self._react(plain, raw)
         return True
@@ -323,8 +342,11 @@ class Peer:
             _say(f"board: {_printable(piece)}")
 
     def _react(self, text: bytes, raw: bytes) -> None:
-        """Protokol PC strany: PING -> PONG, T2 -> zaznam se spatnym klicem, T3 -> stary PONG, T4 -> odraz (surovy zaznam)."""
-        if text.startswith(PING_PREFIX):
+        """Protokol PC strany: READY -> HELLO (jen pred handshakem), PING -> PONG, T2 -> zaznam se spatnym klicem, T3 -> stary PONG, T4 -> odraz."""
+        if text == READY_TEXT:
+            if not self._handshake_done:
+                self._send_hello()
+        elif text.startswith(PING_PREFIX):
             self._pong_record = self._send(PONG_PREFIX + text[len(PING_PREFIX):])
         elif text == b"T2":
             self._send(b"forged by wrong key", key=WRONG_KEY)
