@@ -3,6 +3,7 @@
 #include <drivers/timer.h>
 #include <process/process_manager.h>
 #include <fs/filesystem.h>
+#include <fs/encrypted_file.h>
 
 #include <drivers/uart.h>
 
@@ -50,6 +51,11 @@ extern "C" unsigned char __pipe_d_task_elf[];
 extern "C" unsigned int __pipe_d_task_elf_len;
 #endif
 
+#ifdef DEMO_SET_UART
+extern "C" unsigned char __uart_task_elf[];
+extern "C" unsigned int __uart_task_elf_len;
+#endif
+
 extern "C" unsigned char __counter_task_elf[];
 extern "C" unsigned int __counter_task_elf_len;
 
@@ -60,14 +66,26 @@ extern "C" int _kernel_main(void) {
     // inicializace souboroveho systemu
     sFilesystem.Initialize();
 
+    // TRNG se zapne a pocka na warm-up uz tady, pred planovacem, ne pozdeji v SWI s maskovanymi IRQ.
+    // Pri vyprseni limitu zustane generator zapnuty (mWarming) a prvni sifrovane otevreni warm-up dokonci.
+    CEncrypted_File::Prepare_Nonce_Source();
+
     // vytvoreni hlavniho systemoveho (idle) procesu
     sProcessMgr.Create_Process(__init_task_elf, __init_task_elf_len, true);
 
     // vytvoreni vsech tasku
     // TODO: presunuti do init procesu a nejake inicializacni sekce
+#ifndef DEMO_SET_UART
+    // ovladace I2C a GPIO bezi v SWI s maskovanymi IRQ a busy-wait trva dele, nez RX FIFO mini UARTu (8 B,
+    // pri 115200 Bd zhruba 0.7 ms) pojme, takze by se prijate bajty ztratily. Sada uart je vyhrazeny test,
+    // proto tyto tasky nespoustime
     sProcessMgr.Create_Process(__sos_task_elf, __sos_task_elf_len, false);
     sProcessMgr.Create_Process(__oled_task_elf, __oled_task_elf_len, false);
+#endif
+#ifndef DEMO_SET_UART
+    // logger drzi UART; v sade uart ho nahrazuje uart_task (UART je vyhradni, jen jeden otevreni)
     sProcessMgr.Create_Process(__logger_task_elf, __logger_task_elf_len, false);
+#endif
 #ifdef DEMO_SET_BCAST
     sProcessMgr.Create_Process(__bcast_a_task_elf, __bcast_a_task_elf_len, false);
     sProcessMgr.Create_Process(__bcast_b_task_elf, __bcast_b_task_elf_len, false);
@@ -80,8 +98,13 @@ extern "C" int _kernel_main(void) {
     sProcessMgr.Create_Process(__pipe_c_task_elf, __pipe_c_task_elf_len, false);
     sProcessMgr.Create_Process(__pipe_d_task_elf, __pipe_d_task_elf_len, false);
 #endif
+#ifdef DEMO_SET_UART
+    sProcessMgr.Create_Process(__uart_task_elf, __uart_task_elf_len, false);
+#endif
+#ifndef DEMO_SET_UART
     sProcessMgr.Create_Process(__counter_task_elf, __counter_task_elf_len, false);
     sProcessMgr.Create_Process(__tilt_task_elf, __tilt_task_elf_len, false);
+#endif
 
     // zatim zakazeme IRQ casovace
     sInterruptCtl.Disable_Basic_IRQ(hal::IRQ_Basic_Source::Timer);

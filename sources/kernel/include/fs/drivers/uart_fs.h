@@ -21,6 +21,12 @@ class CUART_File final : public IFile {
         ~CUART_File() {
         }
 
+        // kapacita pro sifrovani: velikost RX bufferu; vetsi zapis se do UARTu nevejde, takze je to horni mez jednoho zaznamu
+        // UART je proud bajtu (Preserves_Message_Boundaries zustava false), dekorator cte zaznamy podle hlavicky
+        virtual uint32_t Get_Capacity() const override {
+            return CUART_BUF_SIZE;
+        }
+
         virtual uint32_t Read(char* buffer, uint32_t num) override {
             if (num > 0 && buffer != nullptr) {
                 if (mChannel == 0) {

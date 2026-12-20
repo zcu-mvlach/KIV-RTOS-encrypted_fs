@@ -29,6 +29,9 @@ class CUART {
         spinlock_t mRx_Lock;
         IFile* mWaiting_File = nullptr;
 
+        // vycisti RX FIFO v HW a prazdni RX ring; bajty prijate pred ALT5 nebo na stare rychlosti jsou smeti
+        void Flush_Rx();
+
     public:
         CUART(CAUX& aux);
 
