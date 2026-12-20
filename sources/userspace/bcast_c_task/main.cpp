@@ -11,13 +11,13 @@
  * Poradi v kole: nejdriv precte zaznam, pak ceka na token b_ok od B, zaloguje radek a preda token c_ok tasku D.
  * Test 3 (po testu 2): kazdy zaznam z rec zkopiruje beze zmeny (raw zapis) do kanalu fwd a zaloguje "C copy <delka hex>".
  *   Zaznam je zasifrovany pro rec, takze B ho v fwd nesmi prijmout.
- * Kapacita kanalu (#84 = 64 B plaintext + 20 B XOR overhead) je shodna s ostatnimi tasky; pri existujicim kanalu se ignoruje.
+ * Kapacita kanalu (#96 = 64 B plaintext + 32 B rezie ChaCha20-Poly1305) je shodna s ostatnimi tasky; pri existujicim kanalu se ignoruje.
  **/
 
-constexpr const char* Rec_Path = "SYS:bcast/rec#84";
+constexpr const char* Rec_Path = "SYS:bcast/rec#96";
 constexpr const char* B_Ok_Path = "SYS:bcast/b_ok#4";
 constexpr const char* C_Ok_Path = "SYS:bcast/c_ok#4";
-constexpr const char* Fwd_Path = "SYS:bcast/fwd#84";
+constexpr const char* Fwd_Path = "SYS:bcast/fwd#96";
 
 constexpr const char* Log_Pipe_Name = "log";
 constexpr uint32_t Log_Pipe_Size = 32;
@@ -38,8 +38,8 @@ constexpr uint32_t Rounds_Per_Test = 4;
 constexpr uint32_t Token_Len = 1;
 constexpr char Token_Byte = 'c';
 
-// kapacita kanalu (#84) je nejvetsi zaznam; buffer je vetsi, takze cely zaznam precteme jednim ctenim
-constexpr uint32_t Raw_Buf_Len = 96;
+// kapacita kanalu (#96) je nejvetsi zaznam; buffer je vetsi, takze cely zaznam precteme jednim ctenim
+constexpr uint32_t Raw_Buf_Len = 128;
 
 // zaznam je hlavicka (Record_Header_Len) + nonce (12 B) + zasifrovana data; loguje se zacatek dat
 constexpr uint32_t Record_Nonce_Len = 12;

@@ -9,8 +9,8 @@
  *   az po tokenu, takze B, C i D zaznam uz precetly a nic se neprepise.
  * Test 3: posila zaznamy do kanalu rec jako test 2, ale ceka na token f_ok od tasku B. C mezitim zkopiruje
  *   zaznam do kanalu fwd a B ho nesmi prijmout (AAD je jiny kanal, takze autentizace selze).
- * Po vsech tech testech zaloguje hlavicku konce a skonci. Kanaly a2b, b2a a rec jsou sifrovane (sifra XOR).
- * Kapacita kanalu (#64 B plaintextu, rezie XOR se pricte) je shodna s ostatnimi tasky; pri existujicim kanalu se ignoruje.
+ * Po vsech tech testech zaloguje hlavicku konce a skonci. Kanaly a2b, b2a a rec jsou sifrovane (sifra ChaCha20-Poly1305).
+ * Kapacita kanalu (#64 B plaintextu, rezie sifry se pricte) je shodna s ostatnimi tasky; pri existujicim kanalu se ignoruje.
  **/
 
 constexpr const char* A2B_Path = "SYS:bcast/a2b#64";
@@ -19,14 +19,14 @@ constexpr const char* Rec_Path = "SYS:bcast/rec#64";
 constexpr const char* D_Ok_Path = "SYS:bcast/d_ok#4";
 constexpr const char* F_Ok_Path = "SYS:bcast/f_ok#4";
 
-// demo klic (32 B) je jen v kodu a musi byt stejny jako u tasku B; XOR je nebezpecny testovaci algoritmus, NENI to bezpecne sifrovani
+// demo klic (32 B) je jen v kodu a musi byt stejny jako u tasku B; klic v kodu je jen pro demo, v praxi by tu byt nesmel
 constexpr uint8_t Demo_Key[Encryption_Max_Key_Len] = {
     0x5A, 0x13, 0xC7, 0x42, 0x9E, 0x08, 0xD1, 0x6B, 0x24, 0xF0, 0x3D, 0x87, 0x1C, 0xAE, 0x65, 0x90,
     0x2F, 0xB4, 0x7A, 0xE3, 0x06, 0xDC, 0x58, 0x11, 0xC9, 0x73, 0x8E, 0x4D, 0xA2, 0x3B, 0xF6, 0x19,
 };
 
 // parametry sifrovaneho otevreni kanalu a2b, b2a a rec
-constexpr TEncryption_Params Demo_Encryption = { NEncryption_Mode::Encrypted, NCipher_Suite::Xor, Demo_Key, Encryption_Max_Key_Len };
+constexpr TEncryption_Params Demo_Encryption = { NEncryption_Mode::Encrypted, NCipher_Suite::ChaCha20_Poly1305, Demo_Key, Encryption_Max_Key_Len };
 
 constexpr const char* Log_Pipe_Name = "log";
 constexpr uint32_t Log_Pipe_Size = 32;

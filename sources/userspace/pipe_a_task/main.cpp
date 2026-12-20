@@ -12,7 +12,7 @@
  *         zapisovatelem (B musi prijmout vsechny); pak posle jeden zaznam do p_rep, kam ho C vrati dvakrat (B smi prijmout jen prvni kopii).
  * Kazda roura ma jednoho ctenare (jen p_rep cte nejdriv C a az po jeho tokenu B). A posila dalsi zaznam az po tokenu z predchoziho kola, takze roura nikdy nedrzi
  * dva zaznamy najednou a zadne cteni nespoji dve zpravy. Po vsech testech zaloguje hlavicku konce a skonci.
- * Sifrovane roury jsou otevreny s rezii (#64 -> #84 B); C cte p_c surove s #84, takze je to stejna roura.
+ * Sifrovane roury jsou otevreny s rezii (#64 -> #96 B); C cte p_c surove s #96, takze je to stejna roura.
  **/
 
 // plaintext roury pro test 0 (kapacita 16 B)
@@ -20,7 +20,7 @@ constexpr const char* Q_AB_Path = "SYS:pipe/q_ab#16";
 constexpr const char* Q_BA_Path = "SYS:pipe/q_ba#16";
 constexpr uint32_t Plain_Pipe_Capacity = 16;
 
-// sifrovane roury (#64 je plaintext, roura ma 84 B)
+// sifrovane roury (#64 je plaintext, roura ma 96 B)
 constexpr const char* P_AB_Path = "SYS:pipe/p_ab#64";
 constexpr const char* P_BA_Path = "SYS:pipe/p_ba#64";
 constexpr const char* P_D_Path = "SYS:pipe/p_d#64";
@@ -31,14 +31,14 @@ constexpr const char* P_REP_Path = "SYS:pipe/p_rep#64";
 constexpr const char* T_D_Path = "SYS:pipe/t_d#4";
 constexpr const char* T_F_Path = "SYS:pipe/t_f#4";
 
-// demo klic (32 B) je jen v kodu a musi byt stejny jako u tasku B (D ma zamerne jiny); XOR je nebezpecny testovaci algoritmus, NENI to bezpecne sifrovani
+// demo klic (32 B) je jen v kodu a musi byt stejny jako u tasku B (D ma zamerne jiny); klic v kodu je jen pro demo, v praxi by tu byt nesmel
 constexpr uint8_t Demo_Key[Encryption_Max_Key_Len] = {
     0x5A, 0x13, 0xC7, 0x42, 0x9E, 0x08, 0xD1, 0x6B, 0x24, 0xF0, 0x3D, 0x87, 0x1C, 0xAE, 0x65, 0x90,
     0x2F, 0xB4, 0x7A, 0xE3, 0x06, 0xDC, 0x58, 0x11, 0xC9, 0x73, 0x8E, 0x4D, 0xA2, 0x3B, 0xF6, 0x19,
 };
 
 // parametry sifrovaneho otevreni roury p_ab, p_ba, p_d a p_c
-constexpr TEncryption_Params Demo_Encryption = { NEncryption_Mode::Encrypted, NCipher_Suite::Xor, Demo_Key, Encryption_Max_Key_Len };
+constexpr TEncryption_Params Demo_Encryption = { NEncryption_Mode::Encrypted, NCipher_Suite::ChaCha20_Poly1305, Demo_Key, Encryption_Max_Key_Len };
 
 constexpr const char* Log_Pipe_Name = "log";
 constexpr uint32_t Log_Pipe_Size = 32;

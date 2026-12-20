@@ -16,7 +16,7 @@
 constexpr const char* Q_AB_Path = "SYS:pipe/q_ab#16";
 constexpr const char* Q_BA_Path = "SYS:pipe/q_ba#16";
 
-// sifrovane roury (#64 je plaintext, roura ma 84 B; shodne s taskem A a C)
+// sifrovane roury (#64 je plaintext, roura ma 96 B; shodne s taskem A a C)
 constexpr const char* P_AB_Path = "SYS:pipe/p_ab#64";
 constexpr const char* P_BA_Path = "SYS:pipe/p_ba#64";
 constexpr const char* P_FWD_Path = "SYS:pipe/p_fwd#64";
@@ -26,14 +26,14 @@ constexpr const char* T_F_Path = "SYS:pipe/t_f#4";
 // token od C: obe kopie zaznamu uz jsou v p_rep (1 B, #4)
 constexpr const char* T_E_Path = "SYS:pipe/t_e#4";
 
-// demo klic (32 B) je jen v kodu a musi byt stejny jako u tasku A; XOR je nebezpecny testovaci algoritmus, NENI to bezpecne sifrovani
+// demo klic (32 B) je jen v kodu a musi byt stejny jako u tasku A; klic v kodu je jen pro demo, v praxi by tu byt nesmel
 constexpr uint8_t Demo_Key[Encryption_Max_Key_Len] = {
     0x5A, 0x13, 0xC7, 0x42, 0x9E, 0x08, 0xD1, 0x6B, 0x24, 0xF0, 0x3D, 0x87, 0x1C, 0xAE, 0x65, 0x90,
     0x2F, 0xB4, 0x7A, 0xE3, 0x06, 0xDC, 0x58, 0x11, 0xC9, 0x73, 0x8E, 0x4D, 0xA2, 0x3B, 0xF6, 0x19,
 };
 
 // parametry sifrovaneho otevreni roury p_ab, p_ba, p_fwd a p_rep
-constexpr TEncryption_Params Demo_Encryption = { NEncryption_Mode::Encrypted, NCipher_Suite::Xor, Demo_Key, Encryption_Max_Key_Len };
+constexpr TEncryption_Params Demo_Encryption = { NEncryption_Mode::Encrypted, NCipher_Suite::ChaCha20_Poly1305, Demo_Key, Encryption_Max_Key_Len };
 
 constexpr const char* Log_Pipe_Name = "log";
 constexpr uint32_t Log_Pipe_Size = 32;

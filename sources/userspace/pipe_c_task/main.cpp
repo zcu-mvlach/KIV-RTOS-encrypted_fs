@@ -12,12 +12,12 @@
  * Test 4: jeden zaznam z p_rep vrati beze zmeny dvakrat do stejne roury (utocnik bez klice opakuje zaznam) a posle token t_e tasku B.
  *         Roura musi byt stejna: v jine by zaznam neprosel uz kvuli AAD (test 3) a na kontrolu opakovani by nedoslo.
  * Jeden surovy read vraci cely zaznam, protoze A zapisuje zaznamy atomicky a dalsi posle az po tokenu.
- * Roura p_c je otevrena s #84 (64 B plaintext + 20 B rezie XOR); kdyz ji vytvori jiny task, velikost se ignoruje.
+ * Roura p_c je otevrena s #96 (64 B plaintext + 32 B rezie ChaCha20-Poly1305); kdyz ji vytvori jiny task, velikost se ignoruje.
  **/
 
-constexpr const char* P_C_Path = "SYS:pipe/p_c#84";
-constexpr const char* P_FWD_Path = "SYS:pipe/p_fwd#84";
-constexpr const char* P_REP_Path = "SYS:pipe/p_rep#84";
+constexpr const char* P_C_Path = "SYS:pipe/p_c#96";
+constexpr const char* P_FWD_Path = "SYS:pipe/p_fwd#96";
+constexpr const char* P_REP_Path = "SYS:pipe/p_rep#96";
 constexpr const char* T_C_Path = "SYS:pipe/t_c#4";
 constexpr const char* T_E_Path = "SYS:pipe/t_e#4";
 
@@ -36,15 +36,15 @@ constexpr const char* Log_Open_Fail = "C open fail";
 // kazdy test ma presne tolik kol, pak se task ukonci
 constexpr uint32_t Rounds_Per_Test = 4;
 
-// test 4: kolikrat se zaznam vrati do p_rep; obe kopie (26 B) se do roury (84 B) vejdou najednou
+// test 4: kolikrat se zaznam vrati do p_rep; obe kopie (38 B) se do roury (96 B) vejdou najednou
 constexpr uint32_t Replay_Copy_Count = 2;
 
 // token od C je jeden bajt; jeho obsah se nevyuziva
 constexpr uint32_t Token_Len = 1;
 constexpr char Token_Byte = 'c';
 
-// kapacita roury (#84) je nejvetsi zaznam; buffer je vetsi, takze cely zaznam precteme jednim ctenim
-constexpr uint32_t Raw_Buf_Len = 96;
+// kapacita roury (#96) je nejvetsi zaznam; buffer je vetsi, takze cely zaznam precteme jednim ctenim
+constexpr uint32_t Raw_Buf_Len = 128;
 
 // zaznam je hlavicka (Record_Header_Len) + nonce (12 B) + zasifrovana data; loguje se zacatek dat
 constexpr uint32_t Record_Nonce_Len = 12;

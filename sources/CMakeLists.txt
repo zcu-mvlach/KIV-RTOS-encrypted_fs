@@ -73,11 +73,14 @@ TARGET_LINK_OPTIONS(kernel PRIVATE -T${KERNEL_LINKER_SCRIPT})
 # pridame podslozku - standardni knihovnu
 ADD_SUBDIRECTORY(stdlib)
 
+# pridame sifru ChaCha20-Poly1305 z knihovny LibTomCrypt (stahne se pri prvnim konfigurovani)
+ADD_SUBDIRECTORY(libs/tomcrypt)
+
 # pridame userspace
 ADD_SUBDIRECTORY(userspace)
 
-# prilinkujeme standardni knihovnu do kernelu
-TARGET_LINK_LIBRARIES(kernel kivrtos_stdlib gcc)
+# prilinkujeme standardni knihovnu a sifru do kernelu
+TARGET_LINK_LIBRARIES(kernel kivrtos_tomcrypt kivrtos_stdlib gcc)
 
 # po dokonceni sestaveni musime jeste zkonvertovat vystupy
 # 1) zkompilovany ELF soubor na surovou binarni mapu pro RPi bootloader (kernel.img)
