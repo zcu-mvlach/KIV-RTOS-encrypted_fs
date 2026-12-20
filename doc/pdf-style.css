@@ -1,0 +1,24 @@
+/* styl pro markdown-pdf: text dokumentu do bloku, bloky kodu zarovnane vlevo */
+body {
+    text-align: justify;
+}
+
+pre,
+pre code,
+code {
+    text-align: left !important;
+    text-align-last: left !important;
+    white-space: pre-wrap;
+}
+
+/* bunky tabulek zarovnane vlevo (jinak dedi zarovnani do bloku) */
+th,
+td {
+    text-align: left !important;
+    text-align-last: left !important;
+}
+
+/* tabulky o kousek mensim pismem */
+table {
+    font-size: 0.9em;
+}
