@@ -32,12 +32,11 @@ constexpr const char* T_E_Path = "SYS:pipe/t_e#4";
 constexpr const char* X_AB_Path = "SYS:pipe/x_ab#64";
 constexpr const char* X_BA_Path = "SYS:pipe/x_ba#64";
 
-// demo klic (32 B) je jen v kodu a musi byt stejny jako u tasku A; klic v kodu je jen pro demo, v praxi by tu byt nesmel
-// test 4: sifrovana roura p_j (#64, shodne s taskem A) a token t_j od B
+// test 6: sifrovana roura p_j (#64, shodne s taskem A) a token t_j od B
 constexpr const char* P_J_Path = "SYS:pipe/p_j#64";
 constexpr const char* T_J_Path = "SYS:pipe/t_j#4";
 
-// demo klic (32 B) je jen v kodu a musi byt stejny jako u tasku A; XOR je nebezpecny testovaci algoritmus, NENI to bezpecne sifrovani
+// demo klic (32 B) je jen v kodu a musi byt stejny jako u tasku A; klic v kodu je jen pro demo, v praxi by tu byt nesmel
 constexpr uint8_t Demo_Key[Encryption_Max_Key_Len] = {
     0x5A, 0x13, 0xC7, 0x42, 0x9E, 0x08, 0xD1, 0x6B, 0x24, 0xF0, 0x3D, 0x87, 0x1C, 0xAE, 0x65, 0x90,
     0x2F, 0xB4, 0x7A, 0xE3, 0x06, 0xDC, 0x58, 0x11, 0xC9, 0x73, 0x8E, 0x4D, 0xA2, 0x3B, 0xF6, 0x19,

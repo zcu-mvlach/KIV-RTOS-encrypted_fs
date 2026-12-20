@@ -37,17 +37,16 @@ constexpr const char* X_BA_Path = "SYS:pipe/x_ba#64";
 constexpr const char* T_D_Path = "SYS:pipe/t_d#4";
 constexpr const char* T_F_Path = "SYS:pipe/t_f#4";
 
-// demo klic (32 B) je jen v kodu a musi byt stejny jako u tasku B (D ma zamerne jiny); klic v kodu je jen pro demo, v praxi by tu byt nesmel
-// test 4: sifrovana roura p_j (#64) a stejna roura otevrena bez sifry (#84, surove bajty); token t_j od B
+// test 6: sifrovana roura p_j (#64) a stejna roura otevrena bez sifry (#96, surove bajty); token t_j od B
 constexpr const char* P_J_Path = "SYS:pipe/p_j#64";
-constexpr const char* P_J_Raw_Path = "SYS:pipe/p_j#84";
+constexpr const char* P_J_Raw_Path = "SYS:pipe/p_j#96";
 constexpr const char* T_J_Path = "SYS:pipe/t_j#4";
 
-// cizi bajt pred zaznamem: 0xEE neni suite XOR (2), takze hlavicka se odmitne jako fmt
+// cizi bajt pred zaznamem: 0xEE neni suite ChaCha20-Poly1305 (1), takze hlavicka se odmitne jako fmt
 constexpr char Junk_Byte = static_cast<char>(0xEE);
 constexpr uint32_t Junk_Len = 1;
 
-// demo klic (32 B) je jen v kodu a musi byt stejny jako u tasku B (D ma zamerne jiny); XOR je nebezpecny testovaci algoritmus, NENI to bezpecne sifrovani
+// demo klic (32 B) je jen v kodu a musi byt stejny jako u tasku B (D ma zamerne jiny); klic v kodu je jen pro demo, v praxi by tu byt nesmel
 constexpr uint8_t Demo_Key[Encryption_Max_Key_Len] = {
     0x5A, 0x13, 0xC7, 0x42, 0x9E, 0x08, 0xD1, 0x6B, 0x24, 0xF0, 0x3D, 0x87, 0x1C, 0xAE, 0x65, 0x90,
     0x2F, 0xB4, 0x7A, 0xE3, 0x06, 0xDC, 0x58, 0x11, 0xC9, 0x73, 0x8E, 0x4D, 0xA2, 0x3B, 0xF6, 0x19,
@@ -90,7 +89,7 @@ constexpr const char* Header_Test_2 = "----- Test 2: C no key, D wrong key -----
 constexpr const char* Header_Test_3 = "----- Test 3: C copies record into B's pipe -----";
 constexpr const char* Header_Test_4 = "----- Test 4: replay guard -----";
 constexpr const char* Header_Test_5 = "----- Test 5: A <-> B, XOR -----";
-constexpr const char* Header_Test_4 = "----- Test 6: junk byte in p_j -----";
+constexpr const char* Header_Test_6 = "----- Test 6: junk byte in p_j -----";
 constexpr const char* Header_Demo_End = "----- Pipe demo done -----";
 
 // text pro test 0, ktery B precte po trech bajtech
@@ -353,7 +352,7 @@ int main(int argc, char** argv) {
     log_message(log_pipe, Log_Prefix_A_Recv, payload_buf);
 
     // test 6: cizi bajt jde do roury bez sifry, pak zaznam 1; B ho odmitne (fmt), roura se zahodi, zaznam 1 se ztrati
-    log_header(log_pipe, Header_Test_4);
+    log_header(log_pipe, Header_Test_6);
     write(p_j_raw, &Junk_Byte, Junk_Len);
 
     const uint32_t first_len = make_tick_text(tick_buf);
