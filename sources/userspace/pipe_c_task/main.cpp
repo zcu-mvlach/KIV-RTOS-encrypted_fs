@@ -9,13 +9,17 @@
  * a zaloguje jeho delku a 8 bajtu zasifrovanych dat (od bajtu 16, za hlavickou a nonce) v hex tvaru.
  * Test 2: zaznam precte, zaloguje "C raw <delka hex> <data hex>" a posle token t_c tasku D.
  * Test 3: kazdy zaznam z p_c zkopiruje beze zmeny (raw zapis) do roury p_fwd a zaloguje "C copy <delka hex>".
+ * Test 4: jeden zaznam z p_rep vrati beze zmeny dvakrat do stejne roury (utocnik bez klice opakuje zaznam) a posle token t_e tasku B.
+ *         Roura musi byt stejna: v jine by zaznam neprosel uz kvuli AAD (test 3) a na kontrolu opakovani by nedoslo.
  * Jeden surovy read vraci cely zaznam, protoze A zapisuje zaznamy atomicky a dalsi posle az po tokenu.
  * Roura p_c je otevrena s #84 (64 B plaintext + 20 B rezie XOR); kdyz ji vytvori jiny task, velikost se ignoruje.
  **/
 
 constexpr const char* P_C_Path = "SYS:pipe/p_c#84";
 constexpr const char* P_FWD_Path = "SYS:pipe/p_fwd#84";
+constexpr const char* P_REP_Path = "SYS:pipe/p_rep#84";
 constexpr const char* T_C_Path = "SYS:pipe/t_c#4";
+constexpr const char* T_E_Path = "SYS:pipe/t_e#4";
 
 constexpr const char* Log_Pipe_Name = "log";
 constexpr uint32_t Log_Pipe_Size = 32;
@@ -31,6 +35,9 @@ constexpr const char* Log_Open_Fail = "C open fail";
 
 // kazdy test ma presne tolik kol, pak se task ukonci
 constexpr uint32_t Rounds_Per_Test = 4;
+
+// test 4: kolikrat se zaznam vrati do p_rep; obe kopie (26 B) se do roury (84 B) vejdou najednou
+constexpr uint32_t Replay_Copy_Count = 2;
 
 // token od C je jeden bajt; jeho obsah se nevyuziva
 constexpr uint32_t Token_Len = 1;
@@ -128,11 +135,14 @@ static void log_copy(uint32_t log_pipe, uint32_t len) {
 int main(int argc, char** argv) {
     uint32_t p_c = open(P_C_Path, NFile_Open_Mode::Read_Only);
     uint32_t p_fwd = open(P_FWD_Path, NFile_Open_Mode::Write_Only);
+    uint32_t p_rep = open(P_REP_Path, NFile_Open_Mode::Read_Write);
     uint32_t t_c = open(T_C_Path, NFile_Open_Mode::Write_Only);
+    uint32_t t_e = open(T_E_Path, NFile_Open_Mode::Write_Only);
     uint32_t log_pipe = pipe(Log_Pipe_Name, Log_Pipe_Size);
 
     // bez roury nema task smysl; chybu zalogujeme a task skonci (soubory se zavrou pri terminate)
-    if (p_c == Invalid_Handle || p_fwd == Invalid_Handle || t_c == Invalid_Handle) {
+    if (p_c == Invalid_Handle || p_fwd == Invalid_Handle || p_rep == Invalid_Handle || t_c == Invalid_Handle ||
+        t_e == Invalid_Handle) {
         log_message(log_pipe, Log_Open_Fail, "");
         return 1;
     }
@@ -153,6 +163,14 @@ int main(int argc, char** argv) {
         log_copy(log_pipe, raw_len);
         write(p_fwd, raw_buf, raw_len);
     }
+
+    // test 4: B cte p_rep az po tokenu, takze puvodni zaznam i obe kopie vidi ve spravnem poradi
+    const uint32_t replay_len = read(p_rep, raw_buf, Raw_Buf_Len);
+    for (uint32_t copy_no = 0; copy_no < Replay_Copy_Count; copy_no++) {
+        log_copy(log_pipe, replay_len);
+        write(p_rep, raw_buf, replay_len);
+    }
+    write(t_e, &token, Token_Len);
 
     return 0;
 }

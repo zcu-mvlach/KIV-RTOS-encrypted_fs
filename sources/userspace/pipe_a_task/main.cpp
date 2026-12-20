@@ -8,7 +8,9 @@
  * Test 1: sifrovany ping-pong pres roury p_ab (A -> B) a p_ba (B -> A), klic K.
  * Test 2: posle zaznam do p_c (C ho cte surovy) a do p_d (D ma spatny klic); ceka na token t_d od D.
  * Test 3: posle zaznam do p_c; C ho zkopiruje do p_fwd a B ho nesmi prijmout (AAD); ceka na token t_f od B.
- * Kazda roura ma jednoho ctenare. A posila dalsi zaznam az po tokenu z predchoziho kola, takze roura nikdy nedrzi
+ * Test 4: ochrana proti opakovani zaznamu. Do p_ab posle zaznam prvnim zapisovatelem, druhym zapisovatelem a znovu otevrenym
+ *         zapisovatelem (B musi prijmout vsechny); pak posle jeden zaznam do p_rep, kam ho C vrati dvakrat (B smi prijmout jen prvni kopii).
+ * Kazda roura ma jednoho ctenare (jen p_rep cte nejdriv C a az po jeho tokenu B). A posila dalsi zaznam az po tokenu z predchoziho kola, takze roura nikdy nedrzi
  * dva zaznamy najednou a zadne cteni nespoji dve zpravy. Po vsech testech zaloguje hlavicku konce a skonci.
  * Sifrovane roury jsou otevreny s rezii (#64 -> #84 B); C cte p_c surove s #84, takze je to stejna roura.
  **/
@@ -23,6 +25,7 @@ constexpr const char* P_AB_Path = "SYS:pipe/p_ab#64";
 constexpr const char* P_BA_Path = "SYS:pipe/p_ba#64";
 constexpr const char* P_D_Path = "SYS:pipe/p_d#64";
 constexpr const char* P_C_Path = "SYS:pipe/p_c#64";
+constexpr const char* P_REP_Path = "SYS:pipe/p_rep#64";
 
 // tokeny od D a od B (1 B, #4)
 constexpr const char* T_D_Path = "SYS:pipe/t_d#4";
@@ -60,10 +63,17 @@ constexpr const char* Header_Test_0 = "----- Test 0: plain pipe -----";
 constexpr const char* Header_Test_1 = "----- Test 1: A <-> B, same key -----";
 constexpr const char* Header_Test_2 = "----- Test 2: C no key, D wrong key -----";
 constexpr const char* Header_Test_3 = "----- Test 3: C copies record into B's pipe -----";
+constexpr const char* Header_Test_4 = "----- Test 4: replay guard -----";
 constexpr const char* Header_Demo_End = "----- Pipe demo done -----";
 
 // text pro test 0, ktery B precte po trech bajtech
 constexpr const char* Edge_Payload = "HELLOPIPE";
+
+// texty zaznamu pro test 4 (nejvys 8 znaku); task B je ocekava ve stejnem poradi
+constexpr const char* Replay_Text_Writer_1 = "WRITER1";
+constexpr const char* Replay_Text_Writer_2 = "WRITER2";
+constexpr const char* Replay_Text_Reopened = "REOPENED";
+constexpr const char* Replay_Text_Copied = "COPIED";
 
 // test 0 ma 2 kola, testy 1 az 3 maji 4 kola
 constexpr uint32_t Plain_Rounds = 2;
@@ -161,6 +171,22 @@ static void make_number_text(uint32_t value, char* num_buf) {
     itoa(value, num_buf, Dec_Base);
 }
 
+/**
+ * Zaloguje a posle jeden zaznam testu 4 a pocka na token od B, ze ho zpracoval
+ *
+ * @param log_pipe deskriptor pipe pro log
+ * @param file roura, do ktere se zaznam zapise
+ * @param token_pipe roura s tokenem od B
+ * @param text text zaznamu
+ **/
+static void send_replay_record(uint32_t log_pipe, uint32_t file, uint32_t token_pipe, const char* text) {
+    char token_buf[Token_Len];
+
+    log_message(log_pipe, Log_Prefix_A_Send, text);
+    write(file, text, strlen(text));
+    read(token_pipe, token_buf, Token_Len);
+}
+
 int main(int argc, char** argv) {
     uint32_t q_ab = open(Q_AB_Path, NFile_Open_Mode::Write_Only);
     uint32_t q_ba = open(Q_BA_Path, NFile_Open_Mode::Read_Only);
@@ -168,6 +194,7 @@ int main(int argc, char** argv) {
     uint32_t p_ba = open(P_BA_Path, NFile_Open_Mode::Read_Only, &Demo_Encryption);
     uint32_t p_d = open(P_D_Path, NFile_Open_Mode::Write_Only, &Demo_Encryption);
     uint32_t p_c = open(P_C_Path, NFile_Open_Mode::Write_Only, &Demo_Encryption);
+    uint32_t p_rep = open(P_REP_Path, NFile_Open_Mode::Write_Only, &Demo_Encryption);
     uint32_t t_d = open(T_D_Path, NFile_Open_Mode::Read_Only);
     uint32_t t_f = open(T_F_Path, NFile_Open_Mode::Read_Only);
     uint32_t log_pipe = pipe(Log_Pipe_Name, Log_Pipe_Size);
@@ -175,7 +202,7 @@ int main(int argc, char** argv) {
     // bez roury nema task smysl; chybu zalogujeme a task skonci (soubory se zavrou pri terminate)
     const bool all_open = (q_ab != Invalid_Handle) && (q_ba != Invalid_Handle) && (p_ab != Invalid_Handle) &&
                           (p_ba != Invalid_Handle) && (p_d != Invalid_Handle) && (p_c != Invalid_Handle) &&
-                          (t_d != Invalid_Handle) && (t_f != Invalid_Handle);
+                          (p_rep != Invalid_Handle) && (t_d != Invalid_Handle) && (t_f != Invalid_Handle);
     if (!all_open) {
         log_message(log_pipe, Log_Open_Fail, "");
         return 1;
@@ -256,6 +283,30 @@ int main(int argc, char** argv) {
         // blokujici cteni: B preda token f az po svem pokusu o cteni z p_fwd
         read(t_f, token_buf, Token_Len);
     }
+
+    // test 4a: kazde otevreni ma vlastni prefix nonce a cisluje od 0; zadny z techto zaznamu neni opakovany, takze je B musi prijmout
+    log_header(log_pipe, Header_Test_4);
+    send_replay_record(log_pipe, p_ab, t_f, Replay_Text_Writer_1);
+
+    // druhy zapisovatel do stejne roury; prvni zustava otevreny
+    const uint32_t p_ab_second = open(P_AB_Path, NFile_Open_Mode::Write_Only, &Demo_Encryption);
+    if (p_ab_second == Invalid_Handle) {
+        log_message(log_pipe, Log_Open_Fail, "");
+        return 1;
+    }
+    send_replay_record(log_pipe, p_ab_second, t_f, Replay_Text_Writer_2);
+
+    // prvni zapisovatel se zavre a otevre znovu
+    close(p_ab);
+    p_ab = open(P_AB_Path, NFile_Open_Mode::Write_Only, &Demo_Encryption);
+    if (p_ab == Invalid_Handle) {
+        log_message(log_pipe, Log_Open_Fail, "");
+        return 1;
+    }
+    send_replay_record(log_pipe, p_ab, t_f, Replay_Text_Reopened);
+
+    // test 4b: A posle zaznam jen jednou, C ho do stejne roury vrati dvakrat; token prijde, az B zkusi precist obe kopie
+    send_replay_record(log_pipe, p_rep, t_f, Replay_Text_Copied);
 
     log_header(log_pipe, Header_Demo_End);
 

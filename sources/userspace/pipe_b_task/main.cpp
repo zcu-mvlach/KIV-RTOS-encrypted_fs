@@ -7,7 +7,9 @@
  * Test 0: plaintext roury q_ab a q_ba: 2 kola ping-pong; pak precte "HELLOPIPE" po trech bajtech a po treti zprave posle jeden token.
  * Test 1: sifrovany ping-pong pres p_ab (od A) a p_ba (k A), klic K.
  * Test 3: cte p_fwd (sifrovany klic K); zaznam nesmi projit (AAD je jiny kanal), kazdy pokus zaloguje a pak posle token t_f.
- * Kazda roura ma jednoho ctenare (B cte q_ab, p_ab, p_fwd; A cte q_ba, p_ba, t_f). Log jde pres rouru "log" (kapacita 32 B).
+ * Test 4: z p_ab musi prijmout zaznamy od tri ruznych otevreni zapisovatele; z p_rep (po tokenu t_e od C) smi prijmout jen prvni
+ *         ze dvou stejnych kopii, druha musi skoncit chybou Replay. Vysledek zaloguje jako "B test 4 PASS" nebo "B test 4 FAIL".
+ * Kazda roura ma jednoho ctenare (B cte q_ab, p_ab, p_fwd, t_e; A cte q_ba, p_ba, t_f); jen p_rep cte nejdriv C a pak B. Log jde pres rouru "log" (kapacita 32 B).
  **/
 
 // plaintext roury pro test 0 (kapacita 16 B; shodne s taskem A)
@@ -18,7 +20,11 @@ constexpr const char* Q_BA_Path = "SYS:pipe/q_ba#16";
 constexpr const char* P_AB_Path = "SYS:pipe/p_ab#64";
 constexpr const char* P_BA_Path = "SYS:pipe/p_ba#64";
 constexpr const char* P_FWD_Path = "SYS:pipe/p_fwd#64";
+constexpr const char* P_REP_Path = "SYS:pipe/p_rep#64";
 constexpr const char* T_F_Path = "SYS:pipe/t_f#4";
+
+// token od C: obe kopie zaznamu uz jsou v p_rep (1 B, #4)
+constexpr const char* T_E_Path = "SYS:pipe/t_e#4";
 
 // demo klic (32 B) je jen v kodu a musi byt stejny jako u tasku A; XOR je nebezpecny testovaci algoritmus, NENI to bezpecne sifrovani
 constexpr uint8_t Demo_Key[Encryption_Max_Key_Len] = {
@@ -26,7 +32,7 @@ constexpr uint8_t Demo_Key[Encryption_Max_Key_Len] = {
     0x2F, 0xB4, 0x7A, 0xE3, 0x06, 0xDC, 0x58, 0x11, 0xC9, 0x73, 0x8E, 0x4D, 0xA2, 0x3B, 0xF6, 0x19,
 };
 
-// parametry sifrovaneho otevreni roury p_ab, p_ba a p_fwd
+// parametry sifrovaneho otevreni roury p_ab, p_ba, p_fwd a p_rep
 constexpr TEncryption_Params Demo_Encryption = { NEncryption_Mode::Encrypted, NCipher_Suite::Xor, Demo_Key, Encryption_Max_Key_Len };
 
 constexpr const char* Log_Pipe_Name = "log";
@@ -41,6 +47,8 @@ constexpr const char* Log_Prefix_B_Recv = "B recv ";
 constexpr const char* Log_Prefix_B_Send = "B send ";
 constexpr const char* Log_Prefix_B_Fwd_Fail = "B fwd fail ";
 constexpr const char* Log_Prefix_B_Fwd_Recv = "B fwd recv ";
+constexpr const char* Log_Prefix_B_Fail = "B fail ";
+constexpr const char* Log_Prefix_B_Test_4 = "B test 4 ";
 constexpr const char* Log_Open_Fail = "B open fail";
 
 // kazdy test ma presne tolik kol (test 0 ma 2 kola), pak se task pokracuje dalsim testem
@@ -56,6 +64,11 @@ constexpr uint32_t Tick_Buf_Len = Tick_Text_Len + 1;
 constexpr uint32_t Edge_Chunk_Len = 3;
 constexpr uint32_t Edge_Chunk_Count = 3;
 constexpr uint32_t Edge_Chunk_Buf_Len = Edge_Chunk_Len + 1;
+
+// test 4: ocekavane texty zaznamu z p_ab v poradi, jak je A posila, a text zaznamu, ktery C zkopiruje (shodne s taskem A)
+constexpr const char* Replay_Texts[] = { "WRITER1", "WRITER2", "REOPENED" };
+constexpr uint32_t Replay_Text_Count = sizeof(Replay_Texts) / sizeof(Replay_Texts[0]);
+constexpr const char* Replay_Text_Copied = "COPIED";
 
 // token je jeden bajt; jeho obsah se nevyuziva
 constexpr char Token_Value = '+';
@@ -103,13 +116,14 @@ static uint32_t make_tick_text(char* tick_buf) {
 }
 
 /**
- * Zaloguje duvod neuspesneho cteni z p_fwd podle kodu z Get_Last_Error; neznamy kod se zaloguje jako cislo.
+ * Zaloguje duvod neuspesneho cteni podle kodu z Get_Last_Error; neznamy kod se zaloguje jako cislo.
  *
  * @param log_pipe deskriptor pipe pro log.
+ * @param prefix prefix radku logu.
  * @param error_code kod chyby (hodnota NEncrypted_File_Error).
  * @return void.
  **/
-static void log_fwd_failure(uint32_t log_pipe, uint32_t error_code) {
+static void log_read_failure(uint32_t log_pipe, const char* prefix, uint32_t error_code) {
     char number_text[Error_Number_Buf_Len];
     const char* reason = number_text;
 
@@ -128,7 +142,36 @@ static void log_fwd_failure(uint32_t log_pipe, uint32_t error_code) {
             break;
     }
 
-    log_message(log_pipe, Log_Prefix_B_Fwd_Fail, reason);
+    log_message(log_pipe, prefix, reason);
+}
+
+/**
+ * Precte jeden zaznam testu 4, zaloguje ho (nebo duvod chyby) a porovna ho s ocekavanym textem
+ *
+ * @param log_pipe deskriptor pipe pro log
+ * @param file sifrovana roura, ze ktere se cte
+ * @param expected_text ocekavany text zaznamu
+ * @param error_code vystup: kod chyby cteni, 0 (Ok) pokud zaznam prosel
+ * @return true, pokud zaznam prosel a ma ocekavany text
+ **/
+static bool read_replay_record(uint32_t log_pipe, uint32_t file, const char* expected_text, uint32_t* error_code) {
+    char payload_buf[Tick_Buf_Len];
+
+    const uint32_t payload_len = read(file, payload_buf, Tick_Text_Len);
+
+    *error_code = 0;
+    if (payload_len == 0) {
+        // duvod ctime hned po cteni, dalsi operace na file by ho prepsala
+        ioctl(file, NIOCtl_Operation::Get_Last_Error, error_code);
+        log_read_failure(log_pipe, Log_Prefix_B_Fail, *error_code);
+        return false;
+    }
+
+    payload_buf[payload_len] = '\0';
+    log_message(log_pipe, Log_Prefix_B_Recv, payload_buf);
+
+    // porovnani vcetne ukoncovaci nuly, aby neprosel jen spolecny zacatek
+    return strncmp(payload_buf, expected_text, Tick_Buf_Len) == 0;
 }
 
 int main(int argc, char** argv) {
@@ -137,12 +180,15 @@ int main(int argc, char** argv) {
     uint32_t p_ab = open(P_AB_Path, NFile_Open_Mode::Read_Only, &Demo_Encryption);
     uint32_t p_ba = open(P_BA_Path, NFile_Open_Mode::Write_Only, &Demo_Encryption);
     uint32_t p_fwd = open(P_FWD_Path, NFile_Open_Mode::Read_Only, &Demo_Encryption);
+    uint32_t p_rep = open(P_REP_Path, NFile_Open_Mode::Read_Only, &Demo_Encryption);
     uint32_t t_f = open(T_F_Path, NFile_Open_Mode::Write_Only);
+    uint32_t t_e = open(T_E_Path, NFile_Open_Mode::Read_Only);
     uint32_t log_pipe = pipe(Log_Pipe_Name, Log_Pipe_Size);
 
     // bez roury nema task smysl; chybu zalogujeme a task skonci (soubory se zavrou pri terminate)
     const bool all_open = (q_ab != Invalid_Handle) && (q_ba != Invalid_Handle) && (p_ab != Invalid_Handle) &&
-                          (p_ba != Invalid_Handle) && (p_fwd != Invalid_Handle) && (t_f != Invalid_Handle);
+                          (p_ba != Invalid_Handle) && (p_fwd != Invalid_Handle) && (p_rep != Invalid_Handle) &&
+                          (t_f != Invalid_Handle) && (t_e != Invalid_Handle);
     if (!all_open) {
         log_message(log_pipe, Log_Open_Fail, "");
         return 1;
@@ -194,7 +240,7 @@ int main(int argc, char** argv) {
         uint32_t error_code = 0;
         if (payload_len == 0) {
             ioctl(p_fwd, NIOCtl_Operation::Get_Last_Error, &error_code);
-            log_fwd_failure(log_pipe, error_code);
+            log_read_failure(log_pipe, Log_Prefix_B_Fwd_Fail, error_code);
         } else {
             // prijaty plaintext z p_fwd je selhani testu (AAD mel zabranit); logujeme ho jako upozorneni
             payload_buf[payload_len] = '\0';
@@ -203,6 +249,35 @@ int main(int argc, char** argv) {
 
         write(t_f, &Token_Value, Token_Len);
     }
+
+    // test 4a: zaznamy od tri ruznych otevreni zapisovatele jsou nove, takze musi projit vsechny
+    bool test_4_ok = true;
+    uint32_t replay_error = 0;
+    for (uint32_t text_no = 0; text_no < Replay_Text_Count; text_no++) {
+        if (!read_replay_record(log_pipe, p_ab, Replay_Texts[text_no], &replay_error)) {
+            test_4_ok = false;
+        }
+
+        write(t_f, &Token_Value, Token_Len);
+    }
+
+    // test 4b: cteme az po tokenu od C, jinak bychom mu mohli vzit puvodni zaznam, ktery ma teprve zkopirovat
+    char token_buf[Token_Len];
+    read(t_e, token_buf, Token_Len);
+
+    // prvni kopie je pro B nova a projde
+    if (!read_replay_record(log_pipe, p_rep, Replay_Text_Copied, &replay_error)) {
+        test_4_ok = false;
+    }
+
+    // druha kopie ma platny tag, ale uz pouzitou nonce, takze musi skoncit prave chybou Replay
+    read_replay_record(log_pipe, p_rep, Replay_Text_Copied, &replay_error);
+    if (static_cast<NEncrypted_File_Error>(replay_error) != NEncrypted_File_Error::Replay) {
+        test_4_ok = false;
+    }
+
+    log_message(log_pipe, Log_Prefix_B_Test_4, test_4_ok ? "PASS" : "FAIL");
+    write(t_f, &Token_Value, Token_Len);
 
     return 0;
 }
