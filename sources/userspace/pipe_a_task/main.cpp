@@ -10,6 +10,7 @@
  * Test 3: posle zaznam do p_c; C ho zkopiruje do p_fwd a B ho nesmi prijmout (AAD); ceka na token t_f od B.
  * Test 4: ochrana proti opakovani zaznamu. Do p_ab posle zaznam prvnim zapisovatelem, druhym zapisovatelem a znovu otevrenym
  *         zapisovatelem (B musi prijmout vsechny); pak posle jeden zaznam do p_rep, kam ho C vrati dvakrat (B smi prijmout jen prvni kopii).
+ * Test 5: jedno kolo sifrovaneho ping-pongu s testovaci sifrou XOR pres roury x_ab (A -> B) a x_ba (B -> A).
  * Kazda roura ma jednoho ctenare (jen p_rep cte nejdriv C a az po jeho tokenu B). A posila dalsi zaznam az po tokenu z predchoziho kola, takze roura nikdy nedrzi
  * dva zaznamy najednou a zadne cteni nespoji dve zpravy. Po vsech testech zaloguje hlavicku konce a skonci.
  * Sifrovane roury jsou otevreny s rezii (#64 -> #96 B); C cte p_c surove s #96, takze je to stejna roura.
@@ -27,6 +28,10 @@ constexpr const char* P_D_Path = "SYS:pipe/p_d#64";
 constexpr const char* P_C_Path = "SYS:pipe/p_c#64";
 constexpr const char* P_REP_Path = "SYS:pipe/p_rep#64";
 
+// roury pro test 5, jedine sifrovane pomoci XOR (shodne s taskem B)
+constexpr const char* X_AB_Path = "SYS:pipe/x_ab#64";
+constexpr const char* X_BA_Path = "SYS:pipe/x_ba#64";
+
 // tokeny od D a od B (1 B, #4)
 constexpr const char* T_D_Path = "SYS:pipe/t_d#4";
 constexpr const char* T_F_Path = "SYS:pipe/t_f#4";
@@ -39,6 +44,15 @@ constexpr uint8_t Demo_Key[Encryption_Max_Key_Len] = {
 
 // parametry sifrovaneho otevreni roury p_ab, p_ba, p_d a p_c
 constexpr TEncryption_Params Demo_Encryption = { NEncryption_Mode::Encrypted, NCipher_Suite::ChaCha20_Poly1305, Demo_Key, Encryption_Max_Key_Len };
+
+// klic pro test 5 (shodny s taskem B); kazda sifra ma vlastni klic, aby slaba XOR nemohla ohrozit klic ChaCha20-Poly1305
+constexpr uint8_t Xor_Key[Encryption_Max_Key_Len] = {
+    0xB1, 0x4E, 0x27, 0xD8, 0x63, 0x9C, 0x05, 0xFA, 0x7D, 0x32, 0xE9, 0x16, 0xA8, 0x5B, 0xC4, 0x0F,
+    0x91, 0x6A, 0x3C, 0xE5, 0x48, 0xB7, 0x1E, 0xD3, 0x74, 0x2D, 0xF8, 0x83, 0x59, 0xCE, 0x10, 0xA6,
+};
+
+// parametry sifrovaneho otevreni rour x_ab a x_ba; XOR je nebezpecna testovaci sifra, NENI to bezpecne sifrovani
+constexpr TEncryption_Params Xor_Encryption = { NEncryption_Mode::Encrypted, NCipher_Suite::Xor, Xor_Key, Encryption_Max_Key_Len };
 
 constexpr const char* Log_Pipe_Name = "log";
 constexpr uint32_t Log_Pipe_Size = 32;
@@ -64,6 +78,7 @@ constexpr const char* Header_Test_1 = "----- Test 1: A <-> B, same key -----";
 constexpr const char* Header_Test_2 = "----- Test 2: C no key, D wrong key -----";
 constexpr const char* Header_Test_3 = "----- Test 3: C copies record into B's pipe -----";
 constexpr const char* Header_Test_4 = "----- Test 4: replay guard -----";
+constexpr const char* Header_Test_5 = "----- Test 5: A <-> B, XOR -----";
 constexpr const char* Header_Demo_End = "----- Pipe demo done -----";
 
 // text pro test 0, ktery B precte po trech bajtech
@@ -195,6 +210,8 @@ int main(int argc, char** argv) {
     uint32_t p_d = open(P_D_Path, NFile_Open_Mode::Write_Only, &Demo_Encryption);
     uint32_t p_c = open(P_C_Path, NFile_Open_Mode::Write_Only, &Demo_Encryption);
     uint32_t p_rep = open(P_REP_Path, NFile_Open_Mode::Write_Only, &Demo_Encryption);
+    uint32_t x_ab = open(X_AB_Path, NFile_Open_Mode::Write_Only, &Xor_Encryption);
+    uint32_t x_ba = open(X_BA_Path, NFile_Open_Mode::Read_Only, &Xor_Encryption);
     uint32_t t_d = open(T_D_Path, NFile_Open_Mode::Read_Only);
     uint32_t t_f = open(T_F_Path, NFile_Open_Mode::Read_Only);
     uint32_t log_pipe = pipe(Log_Pipe_Name, Log_Pipe_Size);
@@ -202,7 +219,8 @@ int main(int argc, char** argv) {
     // bez roury nema task smysl; chybu zalogujeme a task skonci (soubory se zavrou pri terminate)
     const bool all_open = (q_ab != Invalid_Handle) && (q_ba != Invalid_Handle) && (p_ab != Invalid_Handle) &&
                           (p_ba != Invalid_Handle) && (p_d != Invalid_Handle) && (p_c != Invalid_Handle) &&
-                          (p_rep != Invalid_Handle) && (t_d != Invalid_Handle) && (t_f != Invalid_Handle);
+                          (p_rep != Invalid_Handle) && (t_d != Invalid_Handle) && (t_f != Invalid_Handle) &&
+                          (x_ab != Invalid_Handle) && (x_ba != Invalid_Handle);
     if (!all_open) {
         log_message(log_pipe, Log_Open_Fail, "");
         return 1;
@@ -307,6 +325,16 @@ int main(int argc, char** argv) {
 
     // test 4b: A posle zaznam jen jednou, C ho do stejne roury vrati dvakrat; token prijde, az B zkusi precist obe kopie
     send_replay_record(log_pipe, p_rep, t_f, Replay_Text_Copied);
+
+    // test 5: stejny prubeh jako test 1, jen jedno kolo a sifra XOR
+    log_header(log_pipe, Header_Test_5);
+    const uint32_t xor_tick_len = make_tick_text(tick_buf);
+    log_message(log_pipe, Log_Prefix_A_Send, tick_buf);
+    write(x_ab, tick_buf, xor_tick_len);
+
+    const uint32_t xor_payload_len = read(x_ba, payload_buf, Tick_Text_Len);
+    payload_buf[xor_payload_len] = '\0';
+    log_message(log_pipe, Log_Prefix_A_Recv, payload_buf);
 
     log_header(log_pipe, Header_Demo_End);
 
