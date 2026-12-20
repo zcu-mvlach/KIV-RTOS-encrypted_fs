@@ -173,7 +173,7 @@ uint32_t CEncrypted_File::Write(const char* buffer, uint32_t num) {
 }
 
 uint32_t CEncrypted_File::Read(char* buffer, uint32_t num) {
-    // rozbity proud nema zarovnani: zadna data uz nesmi odejit, dokud se handle znovu neotevre
+    // rozbity proud (soubor bez Discard_Unread, napr. UART) nema zarovnani: zadna data uz nesmi odejit, dokud se handle znovu neotevre
     if (mStream_Broken) {
         Set_Last_Error(NEncrypted_File_Error::Bad_Format);
         return 0;
@@ -294,12 +294,15 @@ bool CEncrypted_File::Read_Exact(uint8_t* dst, uint32_t len) {
 }
 
 bool CEncrypted_File::Fail_Stream(NEncrypted_File_Error error) {
-    // bez hranice zaznamu nelze dalsi kusy zarovnat, takze se proud oznaci jako rozbity
-    mStream_Broken = true;
-
     // rozpracovany zaznam i plaintext z bufferu se vynuluji, nic z nich aplikace nedostane
     Secure_Zero(mRec_Buf, Max_Record_Len(mCipher->Info()));
     Discard_Buffered_Plain();
+
+    // bez hranice zaznamu nelze dalsi kusy zarovnat, takze se zahodi vsechno, co je v roure (zaznamy za rozbitym).
+    // CPipe::Write zapisuje cely zaznam najednou a SWI bezi s maskovanymi IRQ na jednom jadre, takze dalsi bajt
+    // po zahozeni zacina hlavickou. Soubor bez Discard_Unread (UART) zustava rozbity, dokud se neotevre znovu.
+    mStream_Broken = !mInner->Discard_Unread();
+
     Set_Last_Error(error);
     return false;
 }

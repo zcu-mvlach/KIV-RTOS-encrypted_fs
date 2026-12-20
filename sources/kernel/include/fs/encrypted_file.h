@@ -27,7 +27,9 @@ inline uint32_t Encrypted_Overhead_Len(const TCipher_Info& info) {
  *   pro dalsi cteni.
  * - Roura je proud bajtu: zaznam se sklada podle hlavicky (Parse_Header). Zaznam s chybou autentizace
  *   se spotrebuje cely, takze proud zustava zarovnany. Chyba hlavicky nebo cteni uprostred zaznamu proud
- *   rozbije: dalsi cteni vraci 0 s Bad_Format a ke stavu se nevraci (znovu otevrit).
+ *   rozbije: cteni vrati 0 s Bad_Format. Roura pak zahodi vsechna cekajici data (Discard_Unread) a dalsi cteni
+ *   ceka na hlavicku dalsiho celeho zaznamu, takze se roura obnovi sama. Soubor bez Discard_Unread (UART)
+ *   zustane rozbity, dokud se handle neotevre znovu.
  * - Chyba cteni (Auth_Failed, Replay, ...) se da zjistit pres ioctl(NIOCtl_Operation::Get_Last_Error).
  *
  * @note
@@ -75,7 +77,7 @@ class CEncrypted_File final : public IFile {
 
         // vnitrni soubor je proud bajtu (Preserves_Message_Boundaries() == false): zaznam se sklada z kusu podle hlavicky
         bool mStream = false;
-        // proud je rozbity (hranice zaznamu ztracena): dalsi cteni vraci 0 s Bad_Format, bez obnoveni
+        // proud je rozbity (hranice zaznamu ztracena): dalsi cteni vraci 0 s Bad_Format; roura se obnovi sama (Discard_Unread), UART ne
         bool mStream_Broken = false;
 
     private:
@@ -128,12 +130,13 @@ class CEncrypted_File final : public IFile {
         /**
          * @brief Proud (roura): precte hlavicku, z ni delku zaznamu (Parse_Header) a dokonci zaznam do mRec_Buf
          * @param rec_len Vystup: celkova delka zaznamu
-         * @return true pri uspechu; false pri chybe (proud se oznaci jako rozbity, chyba v mLast_Error)
+         * @return true pri uspechu; false pri chybe (chyba v mLast_Error, proud se vyprazdni nebo oznaci jako rozbity)
          */
         bool Read_Stream_Record(uint32_t& rec_len);
 
         /**
-         * @brief Oznaci proud jako rozbity, vynuluje mRec_Buf a zahodi plaintext z bufferu
+         * @brief Vynuluje mRec_Buf, zahodi plaintext z bufferu a zahodi vsechna data v roure (Discard_Unread);
+         *        kdyz roura nelze vyprazdnit (soubor bez Discard_Unread), proud se oznaci jako rozbity
          * @param error Chyba, ktera se ulozi pro Get_Last_Error
          * @return vzdy false (chyba pro volajiciho)
          */

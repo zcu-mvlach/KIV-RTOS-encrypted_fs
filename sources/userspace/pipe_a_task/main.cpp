@@ -8,6 +8,7 @@
  * Test 1: sifrovany ping-pong pres roury p_ab (A -> B) a p_ba (B -> A), klic K.
  * Test 2: posle zaznam do p_c (C ho cte surovy) a do p_d (D ma spatny klic); ceka na token t_d od D.
  * Test 3: posle zaznam do p_c; C ho zkopiruje do p_fwd a B ho nesmi prijmout (AAD); ceka na token t_f od B.
+ * Test 4: jeden cizi bajt do p_j (bez sifry) a pak zaznam; B ho odmitne (fmt), roura se sama obnovi a dalsi zaznam projde.
  * Kazda roura ma jednoho ctenare. A posila dalsi zaznam az po tokenu z predchoziho kola, takze roura nikdy nedrzi
  * dva zaznamy najednou a zadne cteni nespoji dve zpravy. Po vsech testech zaloguje hlavicku konce a skonci.
  * Sifrovane roury jsou otevreny s rezii (#64 -> #84 B); C cte p_c surove s #84, takze je to stejna roura.
@@ -27,6 +28,15 @@ constexpr const char* P_C_Path = "SYS:pipe/p_c#64";
 // tokeny od D a od B (1 B, #4)
 constexpr const char* T_D_Path = "SYS:pipe/t_d#4";
 constexpr const char* T_F_Path = "SYS:pipe/t_f#4";
+
+// test 4: sifrovana roura p_j (#64) a stejna roura otevrena bez sifry (#84, surove bajty); token t_j od B
+constexpr const char* P_J_Path = "SYS:pipe/p_j#64";
+constexpr const char* P_J_Raw_Path = "SYS:pipe/p_j#84";
+constexpr const char* T_J_Path = "SYS:pipe/t_j#4";
+
+// cizi bajt pred zaznamem: 0xEE neni suite XOR (2), takze hlavicka se odmitne jako fmt
+constexpr char Junk_Byte = static_cast<char>(0xEE);
+constexpr uint32_t Junk_Len = 1;
 
 // demo klic (32 B) je jen v kodu a musi byt stejny jako u tasku B (D ma zamerne jiny); XOR je nebezpecny testovaci algoritmus, NENI to bezpecne sifrovani
 constexpr uint8_t Demo_Key[Encryption_Max_Key_Len] = {
@@ -60,6 +70,7 @@ constexpr const char* Header_Test_0 = "----- Test 0: plain pipe -----";
 constexpr const char* Header_Test_1 = "----- Test 1: A <-> B, same key -----";
 constexpr const char* Header_Test_2 = "----- Test 2: C no key, D wrong key -----";
 constexpr const char* Header_Test_3 = "----- Test 3: C copies record into B's pipe -----";
+constexpr const char* Header_Test_4 = "----- Test 4: junk byte in p_j -----";
 constexpr const char* Header_Demo_End = "----- Pipe demo done -----";
 
 // text pro test 0, ktery B precte po trech bajtech
@@ -170,12 +181,16 @@ int main(int argc, char** argv) {
     uint32_t p_c = open(P_C_Path, NFile_Open_Mode::Write_Only, &Demo_Encryption);
     uint32_t t_d = open(T_D_Path, NFile_Open_Mode::Read_Only);
     uint32_t t_f = open(T_F_Path, NFile_Open_Mode::Read_Only);
+    uint32_t p_j = open(P_J_Path, NFile_Open_Mode::Write_Only, &Demo_Encryption);
+    uint32_t p_j_raw = open(P_J_Raw_Path, NFile_Open_Mode::Write_Only);
+    uint32_t t_j = open(T_J_Path, NFile_Open_Mode::Read_Only);
     uint32_t log_pipe = pipe(Log_Pipe_Name, Log_Pipe_Size);
 
     // bez roury nema task smysl; chybu zalogujeme a task skonci (soubory se zavrou pri terminate)
     const bool all_open = (q_ab != Invalid_Handle) && (q_ba != Invalid_Handle) && (p_ab != Invalid_Handle) &&
                           (p_ba != Invalid_Handle) && (p_d != Invalid_Handle) && (p_c != Invalid_Handle) &&
-                          (t_d != Invalid_Handle) && (t_f != Invalid_Handle);
+                          (t_d != Invalid_Handle) && (t_f != Invalid_Handle) && (p_j != Invalid_Handle) &&
+                          (p_j_raw != Invalid_Handle) && (t_j != Invalid_Handle);
     if (!all_open) {
         log_message(log_pipe, Log_Open_Fail, "");
         return 1;
@@ -256,6 +271,22 @@ int main(int argc, char** argv) {
         // blokujici cteni: B preda token f az po svem pokusu o cteni z p_fwd
         read(t_f, token_buf, Token_Len);
     }
+
+    // test 4: cizi bajt jde do roury bez sifry, pak zaznam 1; B ho odmitne (fmt), roura se zahodi, zaznam 1 se ztrati
+    log_header(log_pipe, Header_Test_4);
+    write(p_j_raw, &Junk_Byte, Junk_Len);
+
+    const uint32_t first_len = make_tick_text(tick_buf);
+    log_message(log_pipe, Log_Prefix_A_Send, tick_buf);
+    write(p_j, tick_buf, first_len);
+
+    // blokujici cteni: B preda token az po tom, co zahodil proud
+    read(t_j, token_buf, Token_Len);
+
+    // zaznam 2 uz jde do cisteho proudu a B ho musi prijmout
+    const uint32_t second_len = make_tick_text(tick_buf);
+    log_message(log_pipe, Log_Prefix_A_Send, tick_buf);
+    write(p_j, tick_buf, second_len);
 
     log_header(log_pipe, Header_Demo_End);
 

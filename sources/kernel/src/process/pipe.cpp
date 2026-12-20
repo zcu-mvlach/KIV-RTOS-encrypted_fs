@@ -123,6 +123,33 @@ uint32_t CPipe::Write(const char* buffer, uint32_t num) {
     return num;
 }
 
+bool CPipe::Discard_Unread() {
+    // nealokovana roura nema buffer ani semafory, takze neni co zahodit
+    if (!mSem_Busy || !mBuffer) {
+        return false;
+    }
+
+    const uint32_t capacity = mSem_Busy->Get_Max_Count();
+
+    spinlock_lock(&mBuffer_Lock);
+
+    // vsechno, co je v roure, se zahodi; Wait(n) s n <= pocet dostupnych nikdy neblokuje
+    const uint32_t discarded = mSem_Busy->Get_Current_Count();
+    if (discarded > 0) {
+        mSem_Busy->Wait(discarded);
+        mRead_Cur = (mRead_Cur + discarded) % capacity;
+    }
+
+    spinlock_unlock(&mBuffer_Lock);
+
+    // uvolnene misto probudi blokovane zapisovace; kdyz nic nebylo, neni co notifikovat
+    if (discarded > 0) {
+        mSem_Free->Notify(discarded);
+    }
+
+    return true;
+}
+
 bool CPipe::Close() {
     sProcess_Resource_Manager.Free_Pipe(this);
 
