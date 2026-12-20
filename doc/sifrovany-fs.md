@@ -19,6 +19,7 @@ Téma 2: šifrovací vrstva nad vstupem a výstupem souborů, včetně periferi�
 6. [Omezení](#omezeni)
 7. [Závěr](#zaver)
 8. [Deklarace použití AI](#ai)
+9. [Přehled souborů](#soubory)
 
 <a id="shrnuti"></a>
 
@@ -38,6 +39,8 @@ Cíl:
 1. **Zapojení do systému**: rozšířený `open` o možnost šifrování (userspace + kernel úroveň), dekorátor souboru (`CEncrypted_File`) s podporou šifrování (pro maximalizaci kompatibility předchozí code base) a podpora pro broadcast, rouru a UART.
 2. **Šifrování**: formát záznamu, rozhraní šifry, XOR (jen testovací) a ChaCha20-Poly1305. Popis je v [kapitole 3](#sifrovani).
 3. **Opravy jádra:** chyby původního KIV-RTOS, bez kterých řešení nefungovalo. Mění chování i pro stávající úlohy.
+
+Seznam všech nových a změněných souborů s významem je v [kapitole 9](#soubory).
 
 Klíče jsou natvrdo v kódu (zadání nevyžaduje správu klíčů). KIV-RTOS nemá disk, proto se šifrují jen kanály.
 
@@ -283,6 +286,8 @@ Chyby původního KIV-RTOS, které šifrovaná vrstva odhalila nebo potřebovala
 
 ## 5. Testy a spuštění
 
+<a id="sestaveni"></a>
+
 ### 5.1 Sestavení
 
 Potřeba: CMake, Make, `arm-none-eabi` GCC, `xxd`; pro UART také Python 3.
@@ -300,6 +305,8 @@ cd sources
 ```
 
 Výsledek je v `sources/build/`: `kernel.elf` pro ZeroMate a `kernel.srec` pro desku.
+
+<a id="spusteni"></a>
 
 ### 5.2 Spuštění
 
@@ -331,6 +338,8 @@ python3 misc/uart_peer/uart_peer.py --self-test
   - `pipe`: `t_c`, `t_d`, `t_f`, `t_j`;
 - **`uart`:** dotaz a odpověď. Deska pošle krok, PC odpoví, deska teprve pak pokračuje.
 
+<a id="test-bcast"></a>
+
 ### 5.4 Sada úloh `bcast`
 
 Úlohy A, B (klíč K), C (bez klíče) a D (špatný klíč); každý test má 4 kola.
@@ -342,6 +351,8 @@ python3 misc/uart_peer/uart_peer.py --self-test
 | 3 | C zkopíruje záznam z `rec` do `fwd`, B ho čte s klíčem K | `C copy <délka>`, `B fwd fail auth` (AAD jiného kanálu) |
 
 Konec: `----- Broadcast demo done -----`.
+
+<a id="test-pipe"></a>
 
 ### 5.5 Sada úloh `pipe`
 
@@ -408,5 +419,66 @@ PC u každého záznamu vypíše `raw <hex>` (šifrový text) a pak `board: <tex
 ## 8. Deklarace použití AI
 
 - **Nástroj:** Claude - Web chat UI.
-- **Použití:** pomoc s pochopením zdrojových kódů KIV-RTOS, pomoc s debuggingem implementace zapojení šifrované vrstvy a debuggingem oprav jádra, brainstorming, návrhy na zjednodušení částí kódu, pomoc při čtení manuálů a errata. Architektonický návrh byl vymyslen oběma autory, AI sloužilo pouze jako porada pro ověření správnosti návrhu. 
+- **Použití:** pomoc s pochopením zdrojových kódů KIV-RTOS, pomoc s debuggingem implementace zapojení šifrované vrstvy a debuggingem oprav jádra, brainstorming, návrhy na zjednodušení částí kódu, pomoc při čtení manuálů a errata. Architektonický návrh byl vymyslen oběma autory, AI sloužilo pouze jako porada pro ověření správnosti návrhu.
 
+<a id="soubory"></a>
+
+## 9. Přehled souborů
+
+Rychlé vyhledání: co který soubor dělá. Cesty jsou relativně k `sources/`, pokud není uvedeno jinak. **Nový** = soubor v původním KIV-RTOS není a je nový pro implementaci úlohy.
+
+### 9.1 Zapojení šifrování (jádro)
+
+| Soubor | Stav | Význam |
+|---|---|---|
+| `kernel/include/fs/encryption_params.h` | nový | `TEncryption_Params` (parametry `open` z úlohy), `TEncryption_Request` (kopie v jádře), kódy chyb `NEncrypted_File_Error` ([2.1](#open)) |
+| `kernel/include/fs/encrypted_file.h`, `kernel/src/fs/encrypted_file.cpp` | nový | Dekorátor `CEncrypted_File`: šifrování při zápisu, dešifrování při čtení, skládání záznamu z proudu, prefix nonce z TRNG ([2.2](#dekorator), [2.3](#tok)) |
+| `kernel/include/fs/filesystem.h` | změněn | Nové metody `IFile`: `Get_Capacity`, `Preserves_Message_Boundaries`, `Get_Raw`, `Is_Owned_By_Handle`, `Discard_Unread` ([2.2](#dekorator)) |
+| `kernel/src/fs/filesystem.cpp` | změněn | `CFilesystem::Open` s parametry šifrování (velikost `#N` + režie, obalení dekorátorem); `Release_Opened_File`; kontrola cesty ([4.1](#opravy-soubory)) |
+| `kernel/src/process/process_manager.cpp`, `kernel/include/process/process_manager.h` | změněn | SWI `open`: kopie a ověření cesty, parametrů a klíče; volný slot před otevřením; meze handlů; `Notify_Process` přes `Get_Raw`; IOCtl `Get_Last_Error` ([2.1](#open), [4.1](#opravy-soubory), [4.2](#opravy-cekani)) |
+| `kernel/include/process/swi.h` | změněn | Nová operace IOCtl `Get_Last_Error` |
+| `kernel/include/memory/memmap.h` | změněn | `mem::Is_User_Range`: leží rozsah v paměti úlohy? |
+| `kernel/src/main.cpp` | změněn | `Prepare_Nonce_Source` při bootu ([2.7](#trng)); spuštění úloh podle demo sady |
+
+### 9.2 Šifry
+
+| Soubor | Stav | Význam |
+|---|---|---|
+| `kernel/include/cipher/record_cipher.h`, `kernel/src/cipher/record_cipher.cpp` | nový | Rozhraní `IRecord_Cipher`, výsledky `NCipher_Result`, identifikátory šifer ([kapitola 3](#sifrovani)) |
+| `kernel/include/cipher/cipher.h`, `kernel/src/cipher/cipher.cpp` | nový | Správce registrovaných šifer (`sCipher_Manager`) |
+| `kernel/include/cipher/cipher_utils.h`, `kernel/src/cipher/cipher_utils.cpp` | nový | `Secure_Zero`, `Const_Time_Equal`, pomocné funkce little-endian |
+| `kernel/include/cipher/suites/xor_cipher.h`, `kernel/src/cipher/suites/xor_cipher.cpp` | nový | XOR, jen testovací a **nebezpečná** šifra |
+| `kernel/include/cipher/suites/chacha20_poly1305.h` | nový | ChaCha20-Poly1305 (deklarace) |
+
+### 9.3 Kanály a ovladače
+
+| Soubor | Stav | Význam |
+|---|---|---|
+| `kernel/include/process/broadcast_channel.h`, `kernel/src/process/broadcast_channel.cpp` | změněn | Schopnosti `IFile` pro broadcast; opravy `Reset`, `Wait`, `Try_Wait_All_Reserve` ([2.4](#broadcast), [4.2](#opravy-cekani), [4.3](#opravy-kanaly)) |
+| `kernel/include/process/pipe.h`, `kernel/src/process/pipe.cpp` | změněn | Schopnosti `IFile` pro rouru, `Discard_Unread`; opravy `Reset`, `Read(0)`, `Write(0)`, velkého zápisu ([2.5](#roura), [4.3](#opravy-kanaly)) |
+| `kernel/include/fs/drivers/uart_fs.h` | změněn | `CUART_File`: kapacita = RX buffer, vlastnictví handlem, odpojení od ovladače při `Close` ([2.6](#uart)) |
+| `kernel/include/drivers/uart.h`, `kernel/src/drivers/uart.cpp` | změněn | Opravy mini UARTu pro HW: čtení RX bez `IIR`, `Flush_Rx`, `LCR` = 3, čekání na TX při `Close` ([2.6](#uart)) |
+| `kernel/src/interrupt_controller.cpp` | změněn | UART se obslouží před časovačem ([2.6](#uart)) |
+| `kernel/include/drivers/trng.h`, `kernel/src/drivers/trng.cpp` | změněn | Zahřátí jen při prvním otevření, `mWarming`, `Get_Checked_Random_Number`, čekací limity ([2.7](#trng), [4.4](#opravy-pamet)) |
+| `kernel/src/memory/kernel_heap.cpp` | změněn | Zarovnání alokací na 8 B, oprava `Free` ([4.4](#opravy-pamet)) |
+
+### 9.4 Knihovna a úlohy
+
+| Soubor | Stav | Význam |
+|---|---|---|
+| `stdlib/include/stdfile.h`, `stdlib/src/stdfile.cpp` | změněn | `open` s třetím nepovinným parametrem `TEncryption_Params*` ([2.1](#open)) |
+| `userspace/bcast_a_task` … `bcast_d_task` | nový | Sada `bcast`: A, B (klíč K), C (bez klíče), D (špatný klíč) ([5.4](#test-bcast)) |
+| `userspace/pipe_a_task` … `pipe_d_task` | nový | Sada `pipe`: testy 0–4 nad rourami ([5.5](#test-pipe)) |
+| `userspace/uart_task` | nový | Sada `uart`: deska proti PC skriptu ([5.6](#test-uart)) |
+| `userspace/logger_task/main.cpp` | změněn | `Blocking` UART, jedna zpráva = jeden řádek ([4.5](#opravy-logger)) |
+| `userspace/tilt_task/main.cpp` | změněn | Zpráva s ukončovací nulou ([4.5](#opravy-logger)) |
+| `kernel/src/test_processes.cpp` | změněn | Vložené ELF obrazy úloh podle demo sady |
+
+### 9.5 Sestavení, nástroje a dokumentace
+
+| Soubor | Stav | Význam |
+|---|---|---|
+| `build-encrypted.sh` | nový | Sestavení s demo sadou: `./build-encrypted.sh <deska> bcast\|pipe\|uart` ([5.1](#sestaveni)) |
+| `CMakeLists.txt`, `userspace/CMakeLists.txt` | změněn | Volba `DEMO_SET` (platí jen pro jedno sestavení), registrace demo úloh |
+| `misc/uart_peer/uart_peer.py` (kořen repozitáře) | nový | PC strana sady `uart`, `--self-test` bez desky ([5.2](#spusteni)) |
+| `doc/sifrovany-fs.md`, `doc/pdf-style.css` (kořen repozitáře) | nový | Tento dokument a styl pro export do PDF |
