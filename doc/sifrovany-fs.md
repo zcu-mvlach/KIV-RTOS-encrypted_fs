@@ -322,12 +322,13 @@ sudo stty -F "$PORT" 115200 raw -echo && sudo cat "$PORT"
 # nahraje image na desku a vypisuje log (sady bcast a pipe, běžné sestavení)
 
 python3 -m venv misc/uart_peer/.venv && misc/uart_peer/.venv/bin/pip install -r misc/uart_peer/requirements.txt
-# jen poprvé: prostředí pro PC skript s knihovnou cryptography (podrobně misc/uart_peer/README.md)
+# jen poprvé a jen když systémový python3 nemá knihovnu cryptography (na Ubuntu ji často má balík python3-cryptography); pak v dalších příkazech použít misc/uart_peer/.venv/bin/python místo python3 (podrobně misc/uart_peer/README.md)
 
-sudo "$FLASHER" sources/build/kernel.srec "$PORT" && sudo misc/uart_peer/.venv/bin/python misc/uart_peer/uart_peer.py "$PORT"
-# sada uart: místo cat běží PC strana
-misc/uart_peer/.venv/bin/python misc/uart_peer/uart_peer.py --self-test
+python3 misc/uart_peer/uart_peer.py --self-test
 # kontrola formátu záznamu a šifry v PC skriptu bez desky
+
+sudo "$FLASHER" sources/build/kernel.srec "$PORT" && sudo python3 misc/uart_peer/uart_peer.py "$PORT"
+# sada uart: místo cat běží PC strana
 ```
 
 ### 5.3 Řízení pořadí
