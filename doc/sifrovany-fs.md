@@ -59,7 +59,7 @@ constexpr uint8_t Demo_Key[Encryption_Max_Key_Len] = { /* 32 B klíče */ };
 
 TEncryption_Params params = {
     NEncryption_Mode::Encrypted,
-    NCipher_Suite::Xor,
+    NCipher_Suite::ChaCha20_Poly1305,
     Demo_Key,
     sizeof(Demo_Key),
 };
@@ -71,9 +71,9 @@ uint32_t f = open("SYS:bcast/a2b#64", NFile_Open_Mode::Write_Only, &params);
 - Jádro parametry i klíč nejdřív zkopíruje do své paměti a ověří:
   - každý ukazatel musí ležet v paměti úlohy (`mem::Is_User_Range`) (více viz [kapitola 4](#opravy-soubory));
   - délka klíče musí být 1-32 B;
-  - šifra musí být registrovaná a délka klíče musí odpovídat šifře.
+  - šifra musí být registrovaná a délka klíče musí přesně odpovídat šifře (ChaCha20-Poly1305 i XOR: 32 B).
 - Kopie klíče se v jádře po otevření vždy vynuluje, i při chybě.
-- Číslo za `#` je velikost **čistého textu**. Režii záznamu (XOR 20 B, ChaCha 32 B) přičte jádro samo: `#64` vytvoří kanál o 84 B.
+- Číslo za `#` je velikost **čistého textu**. Režii záznamu (XOR 20 B, ChaCha 32 B) přičte jádro samo: `#64` vytvoří kanál o 96 B (ChaCha), resp. 84 B (XOR).
 - Chybu čtení nebo zápisu (`Auth_Failed`, `Replay`, `Bad_Format`, `Too_Long`, …) úloha zjistí přes `ioctl(f, NIOCtl_Operation::Get_Last_Error, &code)`. `read` při chybě vrátí 0 a nevydá žádný čistý text.
 
 <a id="dekorator"></a>
@@ -159,13 +159,13 @@ Co bylo potřeba přidat:
 - **Špatný tag, replay:** záznam se přečte celý a zahodí. Proud zůstane zarovnaný a další záznam projde.
 - **Špatná hlavička** (cizí bajt v rouře): hranice záznamů se ztratila.
   - `read` vrátí 0 s `Bad_Format` a roura zahodí všechna nepřečtená data (`CPipe::Discard_Unread`). Zablokovaný zapisovatel se probudí a další celý záznam projde. Záznamy, které čekaly za špatnou hlavičkou, se ztratí.
-- **Omezení:** jeden čtenář a jeden šifrovaný zapisovatel na rouru. Čtenář bez klíče by bral záznamy skutečnému čtenáři.
+- **Omezení:** jeden čtenář na rouru; čtenář bez klíče by bral záznamy skutečnému čtenáři. Šifrovaných zapisovatelů může být víc (nejvýš 8 různých otevření na jeden handle čtenáře, viz [kapitola 3](#sifrovani)). Záznamy se nepromíchají, protože každý se zapíše najednou.
 
 <a id="uart"></a>
 
 ### 2.6 UART
 
-UART je také proud. Navíc je to jediný obousměrný handle a druhou stranou je PC (skript `misc/uart_peer/uart_peer.py`).
+UART je také proud. Navíc je to jediný obousměrný handle a druhou stranou je PC (skript `misc/uart_peer/uart_peer.py`, ChaCha20-Poly1305 z knihovny `cryptography`; instalace v `misc/uart_peer/README.md`).
 
 Co bylo potřeba přidat:
 
@@ -256,6 +256,7 @@ Chyby původního KIV-RTOS, které šifrovaná vrstva odhalila nebo potřebovala
 | `CBroadcast_Channel::Reset` | Při prvním vytvoření nenastavil `mSize` (zůstalo 0) | Zápis do nového kanálu se ořízl na 0 B | `mSize` odpovídá bufferu vždy | Oříznutý záznam neprojde ověřením, první zpráva by vždy selhala |
 | `CPipe::Reset` | Indexy čtení a zápisu (`mRead_Cur`, `mWrite_Cur`) zůstaly po minulém použití | Znovu použitá roura začala uprostřed bufferu | Indexy se vynulují | Šifrovaná roura musí začínat hlavičkou; posunutý začátek = `Bad_Format` |
 | `CPipe::Read(0)`, `Write(0)` | Čekaly na data nebo místo | `read(f, buf, 0)` zablokoval úlohu | Vrátí 0 hned; stejně u nealokované roury | Dekorátor čte záznam po částech; žádné volání nesmí úlohu zablokovat navždy |
+| `Pipe_Count` (počet rour v jádře) | 16 | Sada `pipe` potřebuje 17 rour (testy, tokeny, log); 17. roura se neotevřela | 32 | Každý test má vlastní rouru, aby se záznamy testů nemíchaly |
 | `CPipe::Write` větší než roura | Čekal na místo, které nikdy nebude | Zápis 17 B do 16B roury visel navždy | Vrátí 0 hned | Záznam je o režii větší než text; příliš velký zápis musí skončit chybou, ne zablokováním |
 
 <a id="opravy-pamet"></a>
@@ -290,7 +291,7 @@ Chyby původního KIV-RTOS, které šifrovaná vrstva odhalila nebo potřebovala
 
 ### 5.1 Sestavení
 
-Potřeba: CMake, Make, `arm-none-eabi` GCC, `xxd`; pro UART také Python 3.
+Potřeba: CMake, Make, `arm-none-eabi` GCC, `xxd`; pro UART také Python 3.10+ a knihovna `cryptography`. První konfigurace CMake stáhne knihovnu LibTomCrypt (ChaCha20-Poly1305), takže poprvé je potřeba internet.
 
 ```bash
 cd sources
@@ -322,10 +323,13 @@ sudo "$FLASHER" sources/build/kernel.srec "$PORT"
 sudo stty -F "$PORT" 115200 raw -echo && sudo cat "$PORT"
 # nahraje image na desku a vypisuje log (sady bcast a pipe, běžné sestavení)
 
-sudo "$FLASHER" sources/build/kernel.srec "$PORT" && sudo python3 misc/uart_peer/uart_peer.py "$PORT"
+python3 -m venv misc/uart_peer/.venv && misc/uart_peer/.venv/bin/pip install -r misc/uart_peer/requirements.txt
+# jen poprvé: prostředí pro PC skript s knihovnou cryptography (podrobně misc/uart_peer/README.md)
+
+sudo "$FLASHER" sources/build/kernel.srec "$PORT" && sudo misc/uart_peer/.venv/bin/python misc/uart_peer/uart_peer.py "$PORT"
 # sada uart: místo cat běží PC strana
-python3 misc/uart_peer/uart_peer.py --self-test
-# kontrola formátu záznamu a XOR v PC skriptu bez desky
+misc/uart_peer/.venv/bin/python misc/uart_peer/uart_peer.py --self-test
+# kontrola formátu záznamu a šifry v PC skriptu bez desky
 ```
 
 ### 5.3 Řízení pořadí
@@ -335,7 +339,7 @@ python3 misc/uart_peer/uart_peer.py --self-test
 - **blokující `read`:** čtenář čeká, až zpráva přijde (ping-pong v testech 0 a 1);
 - **tokeny:** malé kanály (`#4`, bez šifry). Úloha po svém kroku zapíše token, další úloha na něj čeká blokujícím `read` a teprve pak pokračuje. Každý token se v kole jednou zapíše a jednou přečte, takže se nic nezasekne;
   - `bcast`: `b_ok` (B → C), `c_ok` (C → D), `d_ok` (D → A), `f_ok` (B → A);
-  - `pipe`: `t_c`, `t_d`, `t_f`, `t_j`;
+  - `pipe`: `t_c` (C → D), `t_d` (D → A), `t_e` (C → B), `t_f` (B → A), `t_j` (B → A);
 - **`uart`:** dotaz a odpověď. Deska pošle krok, PC odpoví, deska teprve pak pokračuje.
 
 <a id="test-bcast"></a>
@@ -362,9 +366,11 @@ Konec: `----- Broadcast demo done -----`.
 | 1 | A ↔ B šifrovaně, 4 kola | `A send X`, `B recv X`, … |
 | 2 | C čte `p_c` bez klíče, D čte `p_d` se špatným klíčem | `C raw <délka> <hex>`, `D fail auth` |
 | 3 | C zkopíruje záznam do `p_fwd`, B ho čte | `C copy <délka>`, `B fwd fail auth` |
-| 4 | A zapíše do `p_j` bez šifry 1 bajt (0xEE), pak záznam 1; po tokenu záznam 2 | `B junk fail fmt`, pak `B junk recv <tick záznamu 2>` |
+| 4 | Ochrana proti opakování: do `p_ab` píše první zapisovatel, druhý zapisovatel a znovu otevřený první. Pak A pošle jeden záznam do `p_rep`, C ho přečte a vrátí do stejné roury dvakrát | `B recv WRITER1`, `WRITER2`, `REOPENED`, `B recv COPIED`, `B fail replay`, `B test 4 PASS` |
+| 5 | A ↔ B jedno kolo s testovací šifrou XOR (`x_ab`, `x_ba`, vlastní klíč) | `A send X`, `B recv X`, `B send Y`, `A recv Y` |
+| 6 | A zapíše do `p_j` bez šifry 1 bajt (0xEE), pak záznam 1; po tokenu záznam 2 | `B junk fail fmt`, pak `B junk recv <tick záznamu 2>` |
 
-Konec: `----- Pipe demo done -----`. Test 4 ukazuje, že se roura po špatné hlavičce obnoví sama.
+Konec: `----- Pipe demo done -----`. Test 6 ukazuje, že se roura po špatné hlavičce obnoví sama. Délky v logu (`C raw`, `C copy`) jsou hexadecimálně: `23` = 35 B = 3 B textu + 32 B režie ChaCha.
 
 <a id="test-uart"></a>
 
@@ -391,8 +397,8 @@ PC u každého záznamu vypíše `raw <hex>` (šifrový text) a pak `board: <tex
 
 ### 5.7 Výsledky
 
-- Deska KIV-DPP-02: sady `bcast` (testy 1-3), `pipe` (testy 0-4) a `uart` (celé demo, opakovaně) prošly.
-- ZeroMate: sady `bcast` (testy 1-3) a `pipe` (testy 0-3) prošly. Test 4 je zatím ověřený jen na desce. Sada `uart` je určená pro desku ([5.6](#test-uart)).
+- Deska KIV-DPP-02, ChaCha20-Poly1305: běžné sestavení (`build.sh`) startuje, sady `bcast` (testy 1-3), `pipe` (testy 0-6) a `uart` (celé demo, 6 spuštění za sebou) prošly; `--self-test` PC skriptu prošel.
+- ZeroMate: zatím ověřeno jen s XOR (`bcast` testy 1-3, `pipe` testy 0-3). Sada `uart` je určená pro desku ([5.6](#test-uart)).
 
 <a id="omezeni"></a>
 
@@ -400,7 +406,8 @@ PC u každého záznamu vypíše `raw <hex>` (šifrový text) a pak `board: <tex
 
 - XOR je jen testovací šifra a **není bezpečná**.
 - Klíče jsou natvrdo v kódu; neexistuje výměna klíčů.
-- Jeden šifrovaný zapisovatel na kanál: šifra drží jeden čítač pro replay.
+- Ochrana proti opakování si na každém handlu čtenáře pamatuje nejvýš 8 zapisovatelů (prefixů nonce) a nikdy je nezapomíná. Každé otevření zapisovatele, i znovuotevření, zabere jedno místo; další nový zapisovatel dostane `Replay`.
+  - UART: každé spuštění PC skriptu je nový zapisovatel. Po zhruba 8 spuštěních bez resetu desky je nutné desku resetovat.
 - Roura: jeden čtenář. Po špatné hlavičce se ztratí záznamy čekající za ní.
   - Vzácný případ: když cizí bajty náhodou tvoří platnou hlavičku, čtenář čeká na zbytek takového záznamu. Pokud mezitím nic nepřijde, čeká navždy. Ale prakticky téměř nemožné.
 - UART nemá resynchronizaci. Po handshaku rozbitý proud ukončí PC skript a obě strany je nutné restartovat.
@@ -448,7 +455,10 @@ Rychlé vyhledání: co který soubor dělá. Cesty jsou relativně k `sources/`
 | `kernel/include/cipher/cipher.h`, `kernel/src/cipher/cipher.cpp` | nový | Správce registrovaných šifer (`sCipher_Manager`) |
 | `kernel/include/cipher/cipher_utils.h`, `kernel/src/cipher/cipher_utils.cpp` | nový | `Secure_Zero`, `Const_Time_Equal`, pomocné funkce little-endian |
 | `kernel/include/cipher/suites/xor_cipher.h`, `kernel/src/cipher/suites/xor_cipher.cpp` | nový | XOR, jen testovací a **nebezpečná** šifra |
-| `kernel/include/cipher/suites/chacha20_poly1305.h` | nový | ChaCha20-Poly1305 (deklarace) |
+| `kernel/include/cipher/aead_cipher_base.h`, `kernel/src/cipher/aead_cipher_base.cpp` | nový | Společný základ šifer: kontext kanálu, formát záznamu, pořadí kontrol |
+| `kernel/include/cipher/replay_guard.h`, `kernel/src/cipher/replay_guard.cpp` | nový | Ochrana proti opakování: poslední čítač pro každého zapisovatele (nejvýš 8) |
+| `kernel/include/cipher/suites/chacha20_poly1305.h`, `kernel/src/cipher/suites/chacha20_poly1305.cpp` | nový | ChaCha20-Poly1305 nad knihovnou LibTomCrypt |
+| `libs/tomcrypt/` (`CMakeLists.txt`, `chachapoly_bridge.c`, `include/chachapoly_bridge.h`, `libc_shim.c`) | nový | Stažení a překlad LibTomCrypt (jen ChaCha20-Poly1305), most C ↔ jádro, `memcpy`/`memset` pro knihovnu |
 
 ### 9.3 Kanály a ovladače
 
@@ -460,6 +470,7 @@ Rychlé vyhledání: co který soubor dělá. Cesty jsou relativně k `sources/`
 | `kernel/include/drivers/uart.h`, `kernel/src/drivers/uart.cpp` | změněn | Opravy mini UARTu pro HW: čtení RX bez `IIR`, `Flush_Rx`, `LCR` = 3, čekání na TX při `Close` ([2.6](#uart)) |
 | `kernel/src/interrupt_controller.cpp` | změněn | UART se obslouží před časovačem ([2.6](#uart)) |
 | `kernel/include/drivers/trng.h`, `kernel/src/drivers/trng.cpp` | změněn | Zahřátí jen při prvním otevření, `mWarming`, `Get_Checked_Random_Number`, čekací limity ([2.7](#trng), [4.4](#opravy-pamet)) |
+| `kernel/include/process/resource_manager.h` | změněn | `Pipe_Count` 16 → 32 ([4.3](#opravy-kanaly)) |
 | `kernel/src/memory/kernel_heap.cpp` | změněn | Zarovnání alokací na 8 B, oprava `Free` ([4.4](#opravy-pamet)) |
 
 ### 9.4 Knihovna a úlohy
@@ -468,7 +479,7 @@ Rychlé vyhledání: co který soubor dělá. Cesty jsou relativně k `sources/`
 |---|---|---|
 | `stdlib/include/stdfile.h`, `stdlib/src/stdfile.cpp` | změněn | `open` s třetím nepovinným parametrem `TEncryption_Params*` ([2.1](#open)) |
 | `userspace/bcast_a_task` … `bcast_d_task` | nový | Sada `bcast`: A, B (klíč K), C (bez klíče), D (špatný klíč) ([5.4](#test-bcast)) |
-| `userspace/pipe_a_task` … `pipe_d_task` | nový | Sada `pipe`: testy 0–4 nad rourami ([5.5](#test-pipe)) |
+| `userspace/pipe_a_task` … `pipe_d_task` | nový | Sada `pipe`: testy 0–6 nad rourami ([5.5](#test-pipe)) |
 | `userspace/uart_task` | nový | Sada `uart`: deska proti PC skriptu ([5.6](#test-uart)) |
 | `userspace/logger_task/main.cpp` | změněn | `Blocking` UART, jedna zpráva = jeden řádek ([4.5](#opravy-logger)) |
 | `userspace/tilt_task/main.cpp` | změněn | Zpráva s ukončovací nulou ([4.5](#opravy-logger)) |
@@ -480,5 +491,6 @@ Rychlé vyhledání: co který soubor dělá. Cesty jsou relativně k `sources/`
 |---|---|---|
 | `build-encrypted.sh` | nový | Sestavení s demo sadou: `./build-encrypted.sh <deska> bcast\|pipe\|uart` ([5.1](#sestaveni)) |
 | `CMakeLists.txt`, `userspace/CMakeLists.txt` | změněn | Volba `DEMO_SET` (platí jen pro jedno sestavení), registrace demo úloh |
-| `misc/uart_peer/uart_peer.py` (kořen repozitáře) | nový | PC strana sady `uart`, `--self-test` bez desky ([5.2](#spusteni)) |
+| `misc/uart_peer/uart_peer.py` (kořen repozitáře) | nový | PC strana sady `uart` (ChaCha20-Poly1305), `--self-test` bez desky ([5.2](#spusteni)) |
+| `misc/uart_peer/README.md`, `requirements.txt` (kořen repozitáře) | nový | Instalace venv a závislostí PC skriptu, očekávaný výstup |
 | `doc/sifrovany-fs.md`, `doc/pdf-style.css` (kořen repozitáře) | nový | Tento dokument a styl pro export do PDF |
