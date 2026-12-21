@@ -8,7 +8,7 @@ enum class NCipher_Result : uint8_t {
     Bad_Argument,    // spatny klic, buffer nebo delka zpravy
     Bad_Format,      // kratky zaznam, jine suite_id, spatne len
     Auth_Failed,     // tag nesedi (spatny klic, zmenena data)
-    Replay,          // nonce uz videna nebo starsi nez posledni
+    Replay,          // nonce uz videna nebo starsi nez posledni od stejneho zapisovatele, nebo prilis mnoho zapisovatelu
     Nonce_Exhausted, // citac nonce vycerpan, nutne otevrit znovu
 };
 
@@ -80,7 +80,7 @@ class IRecord_Cipher {
          * @brief Pripravi kontext sifry z klice a prefixu nonce
          *
          * Kontext musi alokovat volajici (alespon Info().context_size bajtu).
-         * Citac nonce se nastavi na pocatecni hodnotu a pamet posledniho prijateho citace se vynuluje.
+         * Citac nonce se nastavi na pocatecni hodnotu a pamet poslednich prijatych citacu se vynuluje.
          *
          * @param   ctx           Pamet pro kontext, po navratu inicializovana
          * @param   key           Klic o delce Info().key_len bajtu
@@ -118,7 +118,7 @@ class IRecord_Cipher {
          * posune az po uspesnem overeni tagu. Pri jakekoliv chybe se vystupni buffer
          * vynuluje a plain_len je 0, aby volajici nedostal zadna data.
          *
-         * @param   ctx        Inicializovany kontext (drzi posledni prijaty citac)
+         * @param   ctx        Inicializovany kontext (drzi posledni prijate citace zapisovatelu)
          * @param   aad        Dalsi chranena data, musi byt stejna jako pri sifrovani
          * @param   aad_len    Delka aad v bajtech
          * @param   rec        Cely zaznam (hlavicka, nonce, data, tag)
@@ -127,7 +127,8 @@ class IRecord_Cipher {
          *                     rec_len - header_len - nonce_len - tag_len bajtu
          * @param   plain_len  Delka desifrovaneho plaintextu
          * @return Ok; Bad_Format (kratky zaznam, jine suite_id, nesedi len); Auth_Failed
-         *         (tag nesedi); Replay (nonce uz videna nebo starsi); Bad_Argument
+         *         (tag nesedi); Replay (nonce uz videna nebo starsi,
+         *         nebo prilis mnoho zapisovatelu); Bad_Argument
          */
         virtual NCipher_Result Decrypt(void* ctx, const uint8_t* aad, uint32_t aad_len,
                                     const uint8_t* rec, uint32_t rec_len,

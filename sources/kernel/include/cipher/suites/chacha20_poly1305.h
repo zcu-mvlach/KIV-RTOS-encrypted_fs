@@ -1,22 +1,13 @@
 #pragma once
 
-#include <cipher/record_cipher.h>
+#include <cipher/aead_cipher_base.h>
 
-class CChaCha20_Poly1305 final : public IRecord_Cipher {
+class CChaCha20_Poly1305 final : public CAead_Cipher_Base {
+    private:
+        virtual bool Seal(const TCipher_Input& input, uint8_t* out, uint8_t* tag) const override;
+
+        virtual bool Open_Unverified(const TCipher_Input& input, uint8_t* out, uint8_t* expected_tag) const override;
+
     public:
         CChaCha20_Poly1305();
-
-        virtual NCipher_Result Init_Context(void *ctx, const uint8_t *key, const uint32_t key_len, const uint8_t *nonce_prefix) const override;
-
-        virtual NCipher_Result Encrypt(void *ctx, const uint8_t *aad, uint32_t aad_len,
-                                       const uint8_t *plain, uint32_t plain_len,
-                                       uint8_t *out, uint32_t &out_len) const override;
-
-        virtual NCipher_Result Decrypt(void *ctx, const uint8_t *aad, uint32_t aad_len,
-                                       const uint8_t *rec, uint32_t rec_len,
-                                       uint8_t *plain, uint32_t &plain_len) const override;
-
-        virtual NCipher_Result Parse_Header(const uint8_t *hdr, uint32_t hdr_len, uint32_t &total_len) const override;
-
-        virtual void Destroy_Context(void *ctx) const override;
 };

@@ -10,8 +10,8 @@
  *   Kazde kolo zaloguje "B fwd fail <duvod>" (nebo "B fwd recv <payload>", kdyby prosel) a preda token f_ok tasku A.
  * Kazdy krok loguje PRED akci, aby poradi radku na UARTu odpovidalo poradi udalosti:
  *   "B recv <payload>" po precteni, "B send <tick>" pred zapisem do b2a.
- * Kanaly a2b, b2a, rec a fwd jsou sifrovane (sifra XOR).
- * Kapacita kanalu (#64 B plaintextu, rezie XOR se pricte) je shodna s ostatnimi tasky; pri existujicim kanalu se ignoruje.
+ * Kanaly a2b, b2a, rec a fwd jsou sifrovane (sifra ChaCha20-Poly1305).
+ * Kapacita kanalu (#64 B plaintextu, rezie sifry se pricte) je shodna s ostatnimi tasky; pri existujicim kanalu se ignoruje.
  **/
 
 constexpr const char* A2B_Path = "SYS:bcast/a2b#64";
@@ -21,14 +21,14 @@ constexpr const char* B_Ok_Path = "SYS:bcast/b_ok#4";
 constexpr const char* Fwd_Path = "SYS:bcast/fwd#64";
 constexpr const char* F_Ok_Path = "SYS:bcast/f_ok#4";
 
-// demo klic (32 B) je jen v kodu a musi byt stejny jako u tasku A; XOR je nebezpecny testovaci algoritmus, NENI to bezpecne sifrovani
+// demo klic (32 B) je jen v kodu a musi byt stejny jako u tasku A; klic v kodu je jen pro demo, v praxi by tu byt nesmel
 constexpr uint8_t Demo_Key[Encryption_Max_Key_Len] = {
     0x5A, 0x13, 0xC7, 0x42, 0x9E, 0x08, 0xD1, 0x6B, 0x24, 0xF0, 0x3D, 0x87, 0x1C, 0xAE, 0x65, 0x90,
     0x2F, 0xB4, 0x7A, 0xE3, 0x06, 0xDC, 0x58, 0x11, 0xC9, 0x73, 0x8E, 0x4D, 0xA2, 0x3B, 0xF6, 0x19,
 };
 
 // parametry sifrovaneho otevreni kanalu a2b, b2a a rec
-constexpr TEncryption_Params Demo_Encryption = { NEncryption_Mode::Encrypted, NCipher_Suite::Xor, Demo_Key, Encryption_Max_Key_Len };
+constexpr TEncryption_Params Demo_Encryption = { NEncryption_Mode::Encrypted, NCipher_Suite::ChaCha20_Poly1305, Demo_Key, Encryption_Max_Key_Len };
 
 constexpr const char* Log_Pipe_Name = "log";
 constexpr uint32_t Log_Pipe_Size = 32;
