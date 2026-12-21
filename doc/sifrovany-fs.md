@@ -123,8 +123,6 @@ Dekorátor nezná konkrétní třídy, vše zjistí přes nové metody `IFile`:
 3. `Decrypt(kontext, AAD, záznam)` ověří tag a čítač (replay). Až potom vznikne čistý text, v bufferu jádra.
 4. Do `buf` se zkopíruje nejvýš `n` bajtů. Zbytek čeká na další `read`. Přečtený text se v jádře vynuluje.
 5. Při jakékoli chybě vrátí `read` 0, úloha nedostane ani kousek textu a buffery se vynulují.
-<!-- Aby byl codeblock na nové straně a nebyl přerušen -->
-<div style="page-break-after: always;"></div>
 
 ```text
 úloha A:  write("ahoj")
@@ -282,9 +280,6 @@ Chyby původního KIV-RTOS, které šifrovaná vrstva odhalila nebo potřebovala
 
 <a id="testy"></a>
 
-<!-- Aby codeblock nebyl rozdělen -->
-<div style="page-break-after: always;"></div>
-
 ## 5. Testy a spuštění
 
 <a id="sestaveni"></a>
@@ -313,6 +308,9 @@ Výsledek je v `sources/build/`: `kernel.elf` pro ZeroMate a `kernel.srec` pro d
 
 - **ZeroMate:** načíst `sources/build/kernel.elf`. Výstup loggeru je na UART terminálu emulátoru.
 - **Deska:** nahrát přes UART flasher z upstream KIV-RTOS (`misc/flasher`) a číst sériovou linku (115200 Bd, 8N1).
+
+<!-- Aby codeblock nebyl rozdělen -->
+<div style="page-break-after: always;"></div>
 
 ```bash
 PORT=/dev/ttyUSB0
