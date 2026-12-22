@@ -14,6 +14,11 @@ Téma 2: šifrovací vrstva nad vstupem a výstupem souborů, včetně periferi�
    - [2.6 UART](#uart)
    - [2.7 TRNG a nonce](#trng)
 3. [Šifrování](#sifrovani)
+   - [3.1 Vrstvy](#vrstvy)
+   - [3.2 Formát záznamu](#zaznam)
+   - [3.3 Kontext šifry](#kontext)
+   - [3.4 Pořadí kontrol při dešifrování](#poradi)
+   - [3.5 Ochrana proti opakování (replay)](#replay)
 4. [Opravy jádra mimo šifrování](#opravy)
 5. [Testy a spuštění](#testy)
 6. [Omezení](#omezeni)
@@ -157,7 +162,7 @@ Co bylo potřeba přidat:
 - **Špatný tag, replay:** záznam se přečte celý a zahodí. Proud zůstane zarovnaný a další záznam projde.
 - **Špatná hlavička** (cizí bajt v rouře): hranice záznamů se ztratila.
   - `read` vrátí 0 s `Bad_Format` a roura zahodí všechna nepřečtená data (`CPipe::Discard_Unread`). Zablokovaný zapisovatel se probudí a další celý záznam projde. Záznamy, které čekaly za špatnou hlavičkou, se ztratí.
-- **Omezení:** jeden čtenář na rouru; čtenář bez klíče by bral záznamy skutečnému čtenáři. Šifrovaných zapisovatelů může být víc (nejvýš 8 různých otevření na jeden handle čtenáře, viz [kapitola 3](#sifrovani)). Záznamy se nepromíchají, protože každý se zapíše najednou.
+- **Omezení:** jeden čtenář na rouru; čtenář bez klíče by bral záznamy skutečnému čtenáři. Šifrovaných zapisovatelů může být víc (nejvýš 8 různých otevření na jeden handle čtenáře, viz [3.5](#replay)).
 
 <a id="uart"></a>
 
@@ -169,7 +174,7 @@ Co bylo potřeba přidat:
 
 - `CUART_File::Get_Capacity()` vrací velikost RX bufferu; záznamy se skládají stejně jako u [roury](#roura).
 - **Odraz:** obě strany mají stejný klíč i AAD (`DEV:uart/0`). Kdyby PC poslalo desce zpět její vlastní záznam, prošel by. Dekorátor proto odmítne záznam s vlastním prefixem nonce jako `Replay`.
-- **Sada úloh `uart` nespouští logger,** protože UART smí mít otevřený jen jedna úloha.
+- **Sada úloh `uart` nespouští logger,** protože UART smí mít otevřený jen jedena task.
 - **Handshake:** deska po každém otevření pošle `READY` a PC odpoví `HELLO`. PC posílá `HELLO` i po 2 s ticha, takže nezáleží na tom, kdo startuje dřív.
 - **Špatná hlavička:** UART nemá `Discard_Unread`, takže deska UART zavře a znovu otevře. Otevření vyprázdní příjem.
 - **Opravy UART pro skutečný hardware** (v ZeroMate fungovalo i bez nich). Zdroje: [BCM2835 ARM Peripherals](https://www.raspberrypi.org/app/uploads/2012/02/BCM2835-ARM-Peripherals.pdf) (kap. 2 Auxiliaries, kap. 7 Interrupts) a [BCM2835 errata](https://elinux.org/BCM2835_datasheet_errata):
@@ -211,7 +216,199 @@ V ZeroMate je TRNG připravený hned, takže tam se limity nikdy neuplatní.
 
 ## 3. Šifrování
 
-*(Doplní Bc. Patejtl: formát záznamu, rozhraní `IRecord_Cipher`, XOR a ChaCha20-Poly1305, pořadí kontrol při dešifrování, testy šifer.)*
+Šifrovací část je od zbytku jádra oddělená. Dekorátor `CEncrypted_File` ([2.2](#dekorator)) neví, jakou šifru používá, a šifra neví, z jakého kanálu záznam pochází. Obě strany spojuje jediné rozhraní `IRecord_Cipher`.
+
+<a id="vrstvy"></a>
+
+### 3.1 Vrstvy
+
+```mermaid
+classDiagram
+    direction TB
+    class CEncrypted_File {
+        dekorátor v jádře
+        vlastní kontext pro každý handle
+    }
+    class IRecord_Cipher {
+        <<interface>>
+        +Info()
+        +Init_Context()
+        +Encrypt()
+        +Decrypt()
+        +Parse_Header()
+        +Destroy_Context()
+    }
+    class CAead_Cipher_Base {
+        formát záznamu a nonce
+        pořadí kontrol
+        ochrana proti opakování
+        -Seal()*
+        -Open_Unverified()*
+    }
+    class CXor_Cipher {
+        jen testovací
+        +Seal()
+        +Open_Unverified()
+    }
+    class CChaCha20_Poly1305 {
+        nad LibTomCrypt
+        +Seal()
+        +Open_Unverified()
+    }
+    CEncrypted_File --> IRecord_Cipher : volá
+    IRecord_Cipher <|-- CAead_Cipher_Base
+    CAead_Cipher_Base <|-- CXor_Cipher
+    CAead_Cipher_Base <|-- CChaCha20_Poly1305
+```
+
+Šifrovací část je tvořena třemi vrstvami, kde každá z nich odpovídá za jinou věc a o vrstvách pod sebou ví jen to nejnutnější. Jádro tak pracuje s libovolnou šifrou stejně a konkrétní šifra se stará pouze o kryptografické výhodnocení.
+
+#### Rozhraní `IRecord_Cipher`
+
+`IRecord_Cipher` je jediné místo, kde se jádro a šifra setkávají. Dekorátor `CEncrypted_File` nezná žádnou konkrétní šifru a při šifrovaném volání `open` si od správce `sCipher_Manager` vyžádá šifru podle identifikátoru `NCipher_Suite` z parametrů úlohy a dál s ní pracuje pouze přes toto rozhraní.
+
+Rozhraní popisuje práci se šifrou po celých záznamech a odpovídá tomu, co dekorátor během života handlu potřebuje:
+
+- `Info()` vrací neměnný popis šifry: délku klíče, nonce a tagu, délku hlavičky, největší délku textu v jednom záznamu a velikost kontextu. Dekorátor z něj při `open` spočítá režii záznamu, ověří, že se záznam vejde do kanálu, a alokuje potřebnou paměť.
+- `Init_Context()` a `Destroy_Context()` připraví a na konci vynulují kontext handlu ([3.3](#kontext)).
+- `Encrypt()` vytvoří z textu celý záznam a `Decrypt()` celý záznam ověří a dešifruje.
+- `Parse_Header()` z hlavičky zjistí délku celého záznamu, což dekorátor potřebuje u proudových kanálů ([2.5](#roura)).
+
+Úkolem této vrstvy je oddělit *co* se se záznamem děje od toho, *jak* se šifruje. Novou šifru lze přidat bez jakéhokoli zásahu do dekorátoru, kanálů nebo systémových volání: stačí jí přidělit nový identifikátor v `NCipher_Suite` a doplnit její instanci do `CCipher_Manager::Get_Cipher`.
+
+#### Společný základ `CAead_Cipher_Base`
+
+Obě zaintegrované šifry patří mezi AEAD šifry (šifrování s ověřením pravosti dat i připojených údajů). Takové šifry se liší jen samotnou logikou šifrování, zatímco zbytek práce se záznamem mají shodný. Tuto shodnou část implementuje právě `CAead_Cipher_Base`:
+
+- sestavení záznamu při zápisu a jeho rozložení při čtení ([3.2](#zaznam));
+- skládání nonce z prefixu handlu a čítače a hlídání vyčerpání čítače;
+- kontrolu argumentů, hlavičky a délky záznamu;
+- porovnání tagu;
+- ochranu proti opakování ([3.5](#replay));
+- vynulování výstupu, pokud kterákoli kontrola selže.
+
+Smyslem je, aby vše, co je pro AEAD šifry společné, bylo napsané a ověřené jen jednou. Chyba v pořadí kontrol nebo zapomenuté vynulování výstupu by jinak hrozily v každé nové šifře znovu.
+
+Veřejné metody této třídy jsou označené jako `final`, takže je konkrétní šifra nemůže přepsat. Odvozená šifra proto nemůže vynechat ověření tagu, přeskočit kontrolu opakování ani vydat úloze neověřená data.
+
+#### Konkrétní šifry
+
+Konkrétní šifra dědí z `CAead_Cipher_Base` a implementuje pouze dvě soukromé metody:
+
+- `Seal()` zašifruje text a spočítá tag;
+- `Open_Unverified()` dešifruje zašifrovaný text a spočítá tag, který by záznam měl mít.
+
+Název `Open_Unverified` vyjadřuje, že šifra tag sama neověřuje. Porovnání přijatého a očekávaného tagu provádí společný základ v `CAead_Cipher_Base` a při neshodě dešifrovaný text vynuluje. O tom, zda se výsledek vydá úloze, tak rozhoduje vždy jedno místo, nikoli každá šifra zvlášť. Šifra nerozhoduje ani o formátu záznamu, ani o čítačích - dodává pouze kryptografický výpočet.
+
+V současnosti jsou zaintegrované dvě šifry:
+
+- **XOR** slouží pouze k testování vrstvy a **není bezpečná**;
+- **ChaCha20-Poly1305** je skutečná šifra, jejíž výpočet zajišťuje knihovna LibTomCrypt.
+
+Algoritmus ChaCha20-Poly1305 není přímo implementovaný v projetku, ale je převzatý z volně dostupné knihovny [LibTomCrypt](https://github.com/libtom/libtomcrypt) (verze 1.18.2), kterou CMake při první konfiguraci stáhne z oficiálního vydání a ověří podle kontrolního součtu SHA-256 (`sources/libs/tomcrypt/CMakeLists.txt`). Z knihovny se překládají pouze soubory potřebné pro ChaCha20, Poly1305 a jejich kombinac.
+
+Pro použití tohoto řešení bylo nutnostní implementovat vrstvu mezi knihovnou a jádrem (`chachapoly_bridge.c`, `libc_shim.c`) a třídu `CChaCha20_Poly1305`. Most (`chachapoly_bridge.c`) skrývá hlavičky knihovny před jádrem, s jehož vlastními hlavičkami kolidují, a nabízí mu jen dvě funkce pro zašifrování a dešifrování celého záznamu, které po sobě vynulují citlivá data na zásobníku. `libc_shim.c` slouží k doplňení funkcí `memcpy` a `memset`, které knihovna potřebuje.
+
+Knihovna je šířena pod licencí **The LibTom license**, která ji uvolňuje jako volné dílo (public domain, ve znění [Unlicense](http://unlicense.org/)). Kdokoli ji smí bez omezení kopírovat, upravovat, publikovat, používat, překládat, prodávat a šířit, ve zdrojové i přeložené podobě, pro jakýkoli účel, komerční i nekomerční. Její použití v této práci je tedy s licencí plně v souladu.
+
+Šifra s jiným formátem nonce nebo záznamu může dědit přímo z `IRecord_Cipher` a společný základ vynechat. Za kontroly, které jinak zajišťuje `CAead_Cipher_Base`, pak odpovídá sama.
+
+<a id="zaznam"></a>
+
+### 3.2 Formát záznamu
+
+**Záznam** je jednotka, kterou si šifrované handly předávají. Jeden `write` vytvoří právě jeden záznam a jeden úspěšný `Decrypt` z něj získá zpět celý původní text. Záznam je navržen tak, aby se dal ověřit a dešifrovat **sám o sobě** tj. obsahuje vše, co příjemce potřebuje, kromě klíče a názvu kanálu, které zná z vlastního `open`. Díky tomu nezáleží na tom, zda záznam přenáší broadcast, roura, nebo UART.
+
+![Formát záznamu](./images/format-dat.svg)
+
+Záznam se skládá ze čtyř částí, které následují za sebou v pevném pořadí. Účel jednotlivých částí je popsán v následující části:
+
+**Hlavička** stojí na začátku a říká příjemci, jak se záznamem naložit: kterou šifrou byl záznam vytvořen a jak dlouhá jsou data. Je uložena v otevřené podobě, protože ji příjemce musí přečíst dříve, než může cokoli dešifrovat.
+
+**Nonce** je jednorázová hodnota, kterou šifra kombinuje s klíčem. Díky ní je každý záznam zašifrovaný jinak, i když user-task posílá stále stejný text. Nonce má zároveň druhou roli. Její první část (*prefix*) je náhodná hodnota zvolená při otevření kanálu pro zápis, takže záznamy z různých otevření mají různé prefixy. Druhá část (*čítač*) udává pořadí záznamu v rámci jednoho prefixu. Obojí se využívá v rámci ochrany proti opakování ([3.5](#replay)).
+
+**Šifrovaná data** nesou vlastní data v zašifrované podobě. Má přesně stejnou délku jako původní text, šifrování nic nepřidává ani nezarovnává. Délka zprávy tedy není skrytá.
+
+**Tag** je kontrolní hodnota, kterou šifra vypočte z klíče a z obsahu záznamu. Příjemce si ji spočítá sám a porovná s přijatou. Bez znalosti klíče nelze správný tag vytvořit, a proto shoda potvrzuje dvě věci: záznam vytvořil držitel klíče a cestou se nezměnil ani jediný bit. Nachází se na konci záznamu.
+
+**Jednotlivá pole:**
+
+| Bajty | Pole | Délka | Obsah | Kontrola při příjmu |
+|---|---|---|---|---|
+| 0 | `suite_id` | 1 B | Identifikátor šifry (`NCipher_Suite`: 1 = ChaCha20-Poly1305, 2 = XOR) | Musí odpovídat šifře handlu, jinak `Bad_Format` |
+| 1 | `flags` | 1 B | Rezervováno pro budoucí použití, vždy 0 | Samostatně se nekontroluje; je chráněn tagem, takže jeho změna vede k `Auth_Failed` |
+| 2–3 | `len` | 2 B | Délka šifrového textu n (little-endian) | Nejvýše `max_plain` (64 B) a musí odpovídat skutečné délce záznamu, jinak `Bad_Format` |
+| 4–11 | prefix nonce | 8 B | Náhodný prefix handlu zapisovatele z TRNG ([2.7](#trng)) | Podle něj ochrana proti opakování rozlišuje zapisovatele ([3.5](#replay)) |
+| 12–15 | čítač | 4 B | Pořadové číslo záznamu od 0 (little-endian) | Musí být větší než poslední přijatý čítač se stejným prefixem |
+| 16 … 16+n−1 | šifrový text | n B | Zašifrovaná data, 1 až 64 B | — |
+| 16+n … | tag | T B | 16 B u ChaCha20-Poly1305, 4 B u XOR | Porovnání v konstantním čase, jinak `Auth_Failed` |
+
+Režie záznamu je tedy 4 + 12 + T bajtů: 32 B u ChaCha20-Poly1305 a 20 B u XOR ([2.1](#open)).
+
+Složení nonce z prefixu a čítače je důsledkem toho, že stejná nonce se stejným klíčem nesmí být nikdy použita dvakrát, jinak by bylo možné z dvou šifrových textů odvodit jejich obsah. Do jednoho kanálu přitom může zapisovat více úloh, které o sobě navzájem nevědí, a nemohou se proto domlouvat, jaké nonce použijí. Rozdělení nonce na dvě části tento problém řeší bez jakékoli koordinace. Prefix o délce 8 B se náhodně zvolí při každém `open`, takže dva handly mají téměř jistě různé prefixy. Čítač o délce 4 B se po každém záznamu zvýší, takže se nonce neopakuje ani v rámci jednoho handlu. Po 2³² − 1 záznamech vrátí `Encrypt` chybu `Nonce_Exhausted` a kanál je nutné otevřít znovu.
+
+Tag se počítá nejen ze šifrovaného textu, ale i z hlavičky, z nonce a z AAD, tedy z názvu kanálu (cesty bez `#N`). AAD se v záznamu nepřenáší, obě strany ho znají z vlastního `open`. 
+- Zahrnutím šifrového textu se zajistí, že nelze změnit data. 
+- Zahrnutím hlavičky nelze změnit délku, identifikátor šifry ani příznaky
+- Zahrnutím nonce nelze změnit prefix ani čítač, a tím obejít ochranu proti opakování. 
+
+AAD navíc váže záznam na konkrétní kanál, takže záznam zkopírovaný do jiného kanálu se stejným klíčem neprojde ([2.2](#dekorator)). Hlavička a nonce jsou tedy čitelné i bez klíče, ale nelze je nepozorovaně změnit.
+
+Délka dat je v hlavičce kvůli proudovým kanálům. U broadcastu vrátí jedno čtení celou zprávu, a tedy celý záznam. Roura a UART jsou však proudy bajtů, ve kterých hranice záznamů nejsou vidět. Dekorátor proto nejprve přečte 4 B hlavičky, z pole `len` pomocí `Parse_Header` spočítá délku celého záznamu (4 + 12 + n + T) a teprve potom donačte zbytek ([2.5](#roura)). Kontrola `len ≤ max_plain` zároveň zajistí, že poškozená hlavička nevyvolá čtení za konec bufferu.
+
+<a id="kontext"></a>
+
+### 3.3 Kontext šifry
+
+Objekt šifry je **bezstavový** a všechny handly ho sdílejí. Veškerý proměnný stav je uložený v **kontextu**, který si dekorátor alokuje při každém šifrovaném `open` (velikost udává `Info().context_size`):
+
+| Položka kontextu | Význam |
+|---|---|
+| klíč | Kopie klíče z parametrů `open` |
+| prefix nonce | Náhodný prefix tohoto handlu z TRNG ([2.7](#trng)) |
+| čítač odeslaných záznamů | Po každém `Encrypt` se zvýší. Při vyčerpání vrací `Encrypt` chybu `Nonce_Exhausted`, protože by se nonce opakovala. |
+| tabulka ochrany proti opakování | Poslední přijatý čítač každého zapisovatele ([3.5](#replay)) |
+
+Důsledky tohoto návrhu:
+
+- Každý handle má vlastní prefix, čítač i tabulku. Dva handly stejného kanálu se navzájem neovlivňují.
+- Stav zanikne se zavřením handlu. `Destroy_Context` kontext vynuluje (klíč, čítače) a dekorátor paměť uvolní. Znovuotevření proto začíná s novým prefixem, čítačem od 0 a prázdnou tabulkou.
+- Šifra nepotřebuje vlastní alokace ani globální proměnné. Stejnou instanci lze bezpečně použít pro libovolný počet kanálů.
+
+<a id="poradi"></a>
+
+### 3.4 Pořadí kontrol při dešifrování
+
+`CAead_Cipher_Base::Decrypt` provádí kontroly v pevném pořadí:
+
+1. **Argumenty a minimální délka** záznamu, jinak `Bad_Argument`, resp. `Bad_Format`.
+2. **Hlavička:** odpovídající `suite_id`, délka dat nejvýše `max_plain` a shoda délky z hlavičky se skutečnou délkou záznamu, jinak `Bad_Format`.
+3. **Tag:** `Open_Unverified` spočítá očekávaný tag, který se porovná s přijatým v konstantním čase (`Const_Time_Equal`), jinak `Auth_Failed`.
+4. **Opakování:** kontrola čítače vůči tabulce ([3.5](#replay)), jinak `Replay`.
+
+Tabulka ochrany proti opakování se mění až po úspěšném ověření tagu. Podvržený záznam proto nemůže posunout čítač ani obsadit místo v tabulce. Při jakékoli chybě se dešifrovaný text i očekávaný tag vynulují a task nedostane žádná data.
+
+<a id="replay"></a>
+
+### 3.5 Ochrana proti opakování (replay attack)
+
+Platný záznam, který někdo zachytí a pošle do kanálu znovu, by bez této ochrany prošel ověřením tagu, protože klíč, nonce i AAD zůstávají stejné. Čtenář by tak tutéž zprávu přijal dvakrát nebo by přijal starší zprávu po novější.
+
+**Jak ochrana funguje:**
+
+- Každý zapisovatel (přesněji každé otevření kanálu pro zápis) má vlastní náhodný prefix nonce a čísluje záznamy od 0.
+- Čtenář si v kontextu vede tabulku `TReplay_Guard` s nejvýše 8 položkami. Položka obsahuje prefix zapisovatele a poslední přijatý čítač.
+- Po ověření tagu se záznam posoudí podle svého prefixu:
+  - **známý prefix:** záznam se přijme jen tehdy, je-li čítač větší než poslední přijatý; jinak `Replay`;
+  - **nový prefix a volná položka:** prefix se uloží spolu s čítačem a záznam se přijme;
+  - **nový prefix a plná tabulka:** `Replay`.
+- Obsazená položka se nikdy neuvolňuje. Kdyby čtenář zapisovatele „zapomněl“, bylo by možné jeho staré záznamy přehrát znovu.
+
+Čítač se sleduje pro každý prefix zvlášť, protože do jednoho kanálu může teoreticky postupně zapisovat více handlů a každý z nich čísluje své záznamy od nuly. Jediný společný čítač pro celý kanál by proto odmítal platné záznamy. Jakmile by totiž čtenář přijal několik záznamů od jednoho zapisovatele, první záznam dalšího zapisovatele by měl nižší čítač a byl by považován za opakovaný. Stejně tak nelze stav při změně prefixu jednoduše vynulovat, protože útočník by pak mohl střídavě přehrávat staré záznamy dvou zapisovatelů a každý z nich by prošel.
+
+Popsaný návrh má jedno omezení, které může vést k odepření služby (DoS). Tabulka patří vždy jednomu otevření čtenáře a její položky se neuvolňují. Každé otevření kanálu pro zápis, i opakované otevření stejným taskem, vygeneruje nový prefix a obsadí jednu položku. Po osmi takových otevřeních čtenář odmítá každý záznam s novým prefixem jako `Replay`, dokud sám kanál znovu neotevře. Protože se do tabulky zapisuje až po ověření tagu, může ji zaplnit pouze držitel klíče. Útočník bez klíče tímto způsobem službu neodepře, úloha s klíčem, která kanál opakovaně zavírá a otevírá, však ano.
+
+Omezení by bylo možné odstranit tím, že by si jádro pamatovalo prefix a čítač zapisovatele pro dvojici (task, kanál) a při dalším otevření je obnovilo, místo aby generovalo nový prefix. Znovuotevření by pak použilo existující položku v tabulce čtenáře a tabulka by se neplnila. Čítač by se však musel obnovit přesně a nikdy ne na nižší hodnotu, jinak by se při stejném klíči opakovala nonce.
 
 <a id="opravy"></a>
 
@@ -457,7 +654,7 @@ Rychlé vyhledání: co který soubor dělá. Cesty jsou relativně k `sources/`
 | `kernel/include/cipher/aead_cipher_base.h`, `kernel/src/cipher/aead_cipher_base.cpp` | nový | Společný základ šifer: kontext kanálu, formát záznamu, pořadí kontrol |
 | `kernel/include/cipher/replay_guard.h`, `kernel/src/cipher/replay_guard.cpp` | nový | Ochrana proti opakování: poslední čítač pro každého zapisovatele (nejvýš 8) |
 | `kernel/include/cipher/suites/chacha20_poly1305.h`, `kernel/src/cipher/suites/chacha20_poly1305.cpp` | nový | ChaCha20-Poly1305 nad knihovnou LibTomCrypt |
-| `libs/tomcrypt/` (`CMakeLists.txt`, `chachapoly_bridge.c`, `include/chachapoly_bridge.h`, `libc_shim.c`) | nový | Stažení a překlad LibTomCrypt (jen ChaCha20-Poly1305), most C ↔ jádro, `memcpy`/`memset` pro knihovnu |
+| `libs/tomcrypt/` (`CMakeLists.txt`, `chachapoly_bridge.c`, `include/chachapoly_bridge.h`, `libc_shim.c`) | nový | Stažení a překlad LibTomCrypt 1.18.2 (jen ChaCha20-Poly1305; volně dostupná pod licencí The LibTom license, viz [3.1](#vrstvy)), most pro integraci šifry, `memcpy`/`memset` pro knihovnu |
 
 ### 9.3 Kanály a ovladače
 
