@@ -16,18 +16,17 @@ se zamkne a chyba proudu se bere jako konec (rozbity proud se neda resynchronizo
 desky znamena nove otevreni UARTu, takze citac zacina znovu.
 Po zprave "UART demo done" se plaintext konzole rozdeli na radky podle '\\0' a '\\n' a kazdy vypise zvlast.
 
-POZOR: sifra je XOR test suite z TM2 (xor_cipher.cpp). NENI bezpecna; slouzi jen k demu formatu zaznamu,
-ne k ochrane dat. Stejny algoritmus musi zustat stejny jako v C kodu (zmena v TM2 vyzaduje zmenu tady).
+Sifra je ChaCha20-Poly1305 (RFC 8439), stejna jako v jadre (cipher/suites/chacha20_poly1305.cpp); tady ji pocita
+knihovna cryptography. Klic je primo v kodu jen kvuli demu, v praxi by tu byt nesmel.
 
 Zaznam na drate: hlavicka (suite_id, flags, len LE16), nonce (8 B nahodny prefix + citac LE32),
-zasifrovana data, tag (LE32). Tag je FNV-1a nad klicem, AAD, hlavickou, nonce a daty. AAD je b"DEV:uart/0".
+zasifrovana data, tag (16 B). Tag chrani identifikator kanalu b"DEV:uart/0", hlavicku, nonce a zasifrovana data.
 
-Pouze standardni knihovna Pythonu 3; instalace neni potreba. Na Linuxu je potreba pristup k portu
-(clenstvi ve skupine dialout, nebo sudo).
+Potrebuje Python 3.10 a knihovnu cryptography (requirements.txt); instalace a spusteni jsou popsane v README.md.
+Na Linuxu je potreba pristup k portu (clenstvi ve skupine dialout, nebo sudo).
 """
 
 import argparse
-import hmac
 import os
 import re
 import select
@@ -38,24 +37,25 @@ import tty
 from collections.abc import Callable
 from typing import Any
 
-# --- format zaznamu (shodny s TM2 record_cipher.h a xor_cipher.cpp) ---
+try:
+    from cryptography.exceptions import InvalidTag
+    from cryptography.hazmat.primitives.ciphers.aead import ChaCha20Poly1305
+except ImportError:
+    sys.exit("missing library cryptography: run the script from the venv, see misc/uart_peer/README.md")
 
-SUITE_XOR = 2                       # NCipher_Suite::Xor
+# --- format zaznamu (shodny s record_cipher.h a aead_cipher_base.cpp) ---
+
+SUITE_CHACHA20_POLY1305 = 1         # NCipher_Suite::ChaCha20_Poly1305
 HEADER_LEN = 4                      # Record_Header_Len: suite_id, flags, len (LE16)
 PREFIX_LEN = 8                      # nonce prefix (nahodny, jiny pro kazdeho zapisovatele)
 COUNTER_LEN = 4                     # citac nonce, LE32
 NONCE_LEN = PREFIX_LEN + COUNTER_LEN
-TAG_LEN = 4
-RECORD_OVERHEAD = HEADER_LEN + NONCE_LEN + TAG_LEN    # 20 B
+TAG_LEN = 16
+RECORD_OVERHEAD = HEADER_LEN + NONCE_LEN + TAG_LEN    # 32 B
 MAX_PLAIN = 64                      # Record_Max_Plain
 AAD = b"DEV:uart/0"                 # identifikator kanalu (cesta bez #N)
 
-# --- hash a generator (shodne s xor_cipher.cpp) ---
-
-MASK32 = 0xFFFFFFFF
-FNV_OFFSET_BASIS = 0x811C9DC5
-FNV_PRIME = 0x01000193
-SEED_FALLBACK = 0x6D2B79F5          # nahrazuje seed, kdyby hash vysel 0
+# --- klice ---
 
 # demo klic (32 B): jen v kode, shodny s uart_task; NIKDY se nevypisuje
 DEMO_KEY = bytes([
@@ -99,65 +99,21 @@ def _say(text: str) -> None:
     print(text, flush=True)
 
 
-def _fnv1a(state: int, data: bytes) -> int:
-    """Prida bajty do FNV-1a hashe (stejne jako Fnv1a_Update)."""
-    for byte in data:
-        state = ((state ^ byte) * FNV_PRIME) & MASK32
-    return state
-
-
-def _xorshift32(state: int) -> int:
-    """Vrati dalsi stav generatoru xorshift32 (stejne jako XorShift32_Next)."""
-    state ^= (state << 13) & MASK32
-    state ^= state >> 17
-    state ^= (state << 5) & MASK32
-    return state
-
-
-def _make_seed(key: bytes, nonce: bytes) -> int:
-    """Seed keystreamu z klice a nonce (stejne jako Make_Seed); nikdy 0."""
-    seed = _fnv1a(FNV_OFFSET_BASIS, key)
-    seed = _fnv1a(seed, nonce)
-    return seed if seed != 0 else SEED_FALLBACK
-
-
-def _apply_keystream(seed: int, data: bytes) -> bytes:
-    """Xoruje data keystreamem; sifrovani i desifrovani je stejna operace (stejne jako Apply_Keystream)."""
-    state = seed
-    out = bytearray(len(data))
-    for i, byte in enumerate(data):
-        # jedno cislo generatoru pokryva 4 bajty, kazdy bajt bere svuj byte z 32bitoveho stavu
-        if i % 4 == 0:
-            state = _xorshift32(state)
-        out[i] = byte ^ ((state >> (8 * (i % 4))) & 0xFF)
-    return bytes(out)
-
-
-def _compute_tag(key: bytes, aad: bytes, header: bytes, nonce: bytes, ciphertext: bytes) -> int:
-    """32bitovy tag: FNV-1a nad klicem, AAD, hlavickou, nonce a zasifrovanymi daty (stejne jako Compute_Tag)."""
-    tag = FNV_OFFSET_BASIS
-    tag = _fnv1a(tag, key)
-    tag = _fnv1a(tag, aad)
-    tag = _fnv1a(tag, header)
-    tag = _fnv1a(tag, nonce)
-    return _fnv1a(tag, ciphertext)
-
-
 def encrypt(key: bytes, prefix: bytes, counter: int, plain: bytes) -> bytes:
-    """Vytvori cely zaznam (hlavicka, nonce, data, tag) jako Encrypt v xor_cipher.cpp."""
+    """Vytvori cely zaznam (hlavicka, nonce, data, tag) jako Encrypt v aead_cipher_base.cpp."""
     if len(plain) > MAX_PLAIN:
         raise ValueError("plaintext je delsi nez MAX_PLAIN")
 
-    header = bytes([SUITE_XOR, 0, len(plain) & 0xFF, len(plain) >> 8])
+    header = bytes([SUITE_CHACHA20_POLY1305, 0, len(plain) & 0xFF, len(plain) >> 8])
     nonce = prefix + counter.to_bytes(COUNTER_LEN, "little")
-    data = _apply_keystream(_make_seed(key, nonce), plain)
-    tag = _compute_tag(key, AAD, header, nonce, data)
-    return header + nonce + data + tag.to_bytes(TAG_LEN, "little")
+
+    # knihovna vraci zasifrovana data a za nimi tag; jadro chrani identifikator kanalu a hlavicku, tedy AAD + header
+    return header + nonce + ChaCha20Poly1305(key).encrypt(nonce, plain, AAD + header)
 
 
 def parse_header(header: bytes) -> int:
     """Celkova delka zaznamu z hlavicky (stejne jako Parse_Common_Header); chyba = RecordError('fmt')."""
-    if header[0] != SUITE_XOR:
+    if header[0] != SUITE_CHACHA20_POLY1305:
         raise RecordError("fmt")
 
     data_len = header[2] | (header[3] << 8)
@@ -180,19 +136,18 @@ def decrypt(key: bytes, rec: bytes, last_counter: int | None) -> tuple[bytes, in
         raise RecordError("fmt")
 
     nonce = rec[HEADER_LEN:HEADER_LEN + NONCE_LEN]
-    data = rec[HEADER_LEN + NONCE_LEN:-TAG_LEN]
-    received_tag = rec[-TAG_LEN:]
 
-    # porovnani tagu v konstantnim case, dokud neni overeno, nic se nedesifruje
-    expected_tag = _compute_tag(key, AAD, header, nonce, data).to_bytes(TAG_LEN, "little")
-    if not hmac.compare_digest(expected_tag, received_tag):
-        raise RecordError("auth")
+    # knihovna nejdriv overi tag; kdyz nesedi, nevrati zadny plaintext
+    try:
+        plain = ChaCha20Poly1305(key).decrypt(nonce, rec[HEADER_LEN + NONCE_LEN:], AAD + header)
+    except InvalidTag:
+        raise RecordError("auth") from None
 
     counter = int.from_bytes(nonce[PREFIX_LEN:], "little")
     if last_counter is not None and counter <= last_counter:
         raise RecordError("replay")
 
-    return _apply_keystream(_make_seed(key, nonce), data), counter
+    return plain, counter
 
 
 def _new_prefix() -> bytes:
@@ -452,7 +407,7 @@ def _self_test() -> int:
 
 def main(argv: list[str] | None = None) -> int:
     """Vstupni bod: parsuje argumenty a spusti self-test nebo PC stranu."""
-    parser = argparse.ArgumentParser(description="PC strana demo sifrovaneho UARTu (XOR test suite, NENI bezpecna).")
+    parser = argparse.ArgumentParser(description="PC strana demo sifrovaneho UARTu (ChaCha20-Poly1305).")
     parser.add_argument("port", nargs="?", help="seriovy port, napr. /dev/ttyUSB0")
     parser.add_argument("--baud", type=int, default=115200, choices=sorted(BAUD_CONSTANTS), help="rychlost (vychozi 115200)")
     parser.add_argument("--self-test", action="store_true", help="overeni sifry bez portu")

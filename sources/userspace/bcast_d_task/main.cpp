@@ -9,7 +9,7 @@
  * Poradi v kole: precte zaznam, ceka na token c_ok od C, zaloguje duvod a preda token d_ok tasku A.
  * Kazdy krok loguje PRED akci, aby poradi radku na UARTu odpovidalo poradi udalosti:
  *   "D fail <duvod>" po neuspesnem cteni, "D recv <payload>" po uspesnem cteni (u spatneho klice by nemelo nastat).
- * Kapacita kanalu (#64 B plaintextu, rezie XOR se pricte) je shodna s ostatnimi tasky; pri existujicim kanalu se ignoruje.
+ * Kapacita kanalu (#64 B plaintextu, rezie sifry se pricte) je shodna s ostatnimi tasky; pri existujicim kanalu se ignoruje.
  **/
 
 constexpr const char* Rec_Path = "SYS:bcast/rec#64";
@@ -29,14 +29,14 @@ constexpr const char* Log_Prefix_D_Recv = "D recv ";
 constexpr const char* Log_Open_Fail = "D open fail";
 
 // spatny demo klic (32 B, jen v kodu): musi se lisit od klice tasku A a B, takze autentizace selze
-// XOR je nebezpecny testovaci algoritmus, NENI to bezpecne sifrovani
+// klic v kodu je jen pro demo, v praxi by tu byt nesmel
 constexpr uint8_t Wrong_Key[Encryption_Max_Key_Len] = {
     0xA4, 0x61, 0x0E, 0xB9, 0x37, 0xFA, 0x52, 0x8D, 0xC0, 0x1B, 0x6F, 0xE8, 0x95, 0x2C, 0x47, 0xD3,
     0x7E, 0x08, 0xB2, 0x59, 0xEF, 0x34, 0x9A, 0x63, 0x1D, 0xC6, 0x80, 0x4B, 0xF1, 0x3E, 0x76, 0xAC,
 };
 
 // parametry sifrovaneho otevreni se spatnym klicem
-constexpr TEncryption_Params Wrong_Encryption = { NEncryption_Mode::Encrypted, NCipher_Suite::Xor, Wrong_Key, Encryption_Max_Key_Len };
+constexpr TEncryption_Params Wrong_Encryption = { NEncryption_Mode::Encrypted, NCipher_Suite::ChaCha20_Poly1305, Wrong_Key, Encryption_Max_Key_Len };
 
 // kazdy test ma presne tolik kol, pak se task ukonci
 constexpr uint32_t Rounds_Per_Test = 4;

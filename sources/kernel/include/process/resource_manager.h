@@ -24,7 +24,7 @@ constexpr uint32_t Cond_Var_Count = 16;
 constexpr uint32_t Max_Cond_Var_Name_Length = 16;
 
 // pocet predalokovanych pipe (a zaroven max. pocet)
-constexpr uint32_t Pipe_Count = 16;
+constexpr uint32_t Pipe_Count = 32;
 // maximalni delka jmena pipe
 constexpr uint32_t Max_Pipe_Name_Length = 16;
 

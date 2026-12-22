@@ -1,0 +1,4 @@
+# zavislosti uart_peer.py (Python 3.10 a novejsi); cffi a pycparser potrebuje cryptography
+cffi==2.1.1
+cryptography==51.0.1
+pycparser==3.12
