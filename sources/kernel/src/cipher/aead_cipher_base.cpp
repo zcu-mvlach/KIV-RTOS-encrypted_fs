@@ -89,7 +89,7 @@ NCipher_Result CAead_Cipher_Base::Encrypt(void* ctx, const uint8_t* aad, uint32_
 
     TRecord_Context* context = Get_Context(ctx);
 
-    // po vycerpani citace by se nonce opakovala, coz by prozradilo sifrovana data
+    // po vycerpani citace by se nonce opakovala - neni vhodne
     if (context->send_counter == Max_Counter) {
         return NCipher_Result::Nonce_Exhausted;
     }
@@ -99,7 +99,7 @@ NCipher_Result CAead_Cipher_Base::Encrypt(void* ctx, const uint8_t* aad, uint32_
     uint8_t* data_out = nonce_out + Cipher_Nonce_Len;
     uint8_t* tag_out = data_out + plain_len;
 
-    // hlavicka, delka je little-endian
+    // hlavicka, delka je ve formatu little-endian
     out[Suite_Id_Pos] = static_cast<uint8_t>(Info().suite_id);
     out[Flags_Pos] = 0;
     out[Len_Low_Pos] = static_cast<uint8_t>(plain_len & 0xFF);
