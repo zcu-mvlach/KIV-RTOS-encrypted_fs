@@ -13,6 +13,7 @@
    - [2.5 Roura](#roura)
    - [2.6 UART](#uart)
    - [2.7 TRNG a nonce](#trng)
+   - [2.8 Průchod voláním](#pruchod)
 3. [Šifrování](#sifrovani)
    - [3.1 Vrstvy](#vrstvy)
    - [3.2 Formát záznamu](#zaznam)
@@ -81,6 +82,8 @@ uint32_t f = open("SYS:bcast/a2b#64", NFile_Open_Mode::Write_Only, &params);
 - Číslo za `#` je velikost **čistého textu**. Režii záznamu (XOR 20 B, ChaCha 32 B) přičte jádro samo: `#64` vytvoří kanál o 96 B (ChaCha), resp. 84 B (XOR).
 - Chybu čtení nebo zápisu (`Auth_Failed`, `Replay`, `Bad_Format`, `Too_Long`, …) task zjistí přes `ioctl(f, NIOCtl_Operation::Get_Last_Error, &code)`. `read` při chybě vrátí 0 a nevydá žádný čistý text.
 
+<div style="page-break-after: always;"></div>
+
 <a id="dekorator"></a>
 
 ### 2.2 Dekorátor `CEncrypted_File`
@@ -112,6 +115,8 @@ Dekorátor nezná konkrétní třídy, vše zjistí přes nové metody `IFile`:
 - **AAD (vazba na kanál):** každý záznam je podepsaný i jménem kanálu, tedy cestou bez `#N`. Záznam zkopírovaný do jiného kanálu proto neprojde (`Auth_Failed`), i když je klíč stejný.
 - **Nonce:** každé otevření dostane náhodný 8B prefix z TRNG, ke kterému se přidává 4B čítač. Nulový prefix nebo dvě stejná slova z TRNG se odmítnou.
 - **`wait`:** když dekorátor drží dešifrovaný text, který task ještě nepřečetl, hlásí „připraveno“ hned. Jinak se zeptá původního souboru.
+
+<div style="page-break-after: always;"></div>
 
 <a id="tok"></a>
 
@@ -219,11 +224,86 @@ Co bylo potřeba přidat:
 
 V ZeroMate je TRNG připravený hned, takže tam se limity nikdy neuplatní.
 
+<a id="pruchod"></a>
+
+### 2.8 Průchod voláním
+
+Šifrovaný `open` od volání v tasku až po návrat handlu. Celé volání běží v SWI s vypnutými přerušeními, takže se mezi kroky nepřeplánuje.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant T as Task (userspace)
+    participant L as stdlib open()<br/>stdfile.cpp
+    participant S as SWI handler<br/>interrupts.s, interrupt_controller.cpp
+    participant P as CProcess_Manager<br/>Handle_Filesystem_SWI
+    participant F as CFilesystem::Open
+    participant D as Ovladač<br/>(broadcast, roura, UART)
+    participant E as CEncrypted_File::Create
+    participant C as TRNG a IRecord_Cipher
+
+    T->>L: open(cesta, mode, ukazatel na params)
+    L->>S: r0 = cesta, r1 = mode, r2 = ukazatel na params, swi 64
+    Note over S: režim SYS, přerušení vypnutá
+    S->>P: facility Filesystem, služba Open
+    P->>P: volný slot, Copy_User_Path
+    P->>P: Copy_And_Validate_Encryption_Params<br/>Is_User_Range, klíč 1-32 B, kopie klíče do jádra
+    P->>F: Open(cesta, mode, ukazatel na request)
+    F->>F: Get_Cipher(suite), délka klíče odpovídá šifře
+    F->>F: Expand_Size_Suffix: velikost kanálu + režie záznamu
+    F->>D: Open_Plain(upravená cesta)
+    D-->>F: původní IFile
+    F->>E: Create(raw, mode, šifra, klíč, AAD = cesta bez velikosti)
+    E->>E: Get_Capacity() > režie, Preserves_Message_Boundaries()<br/>alokace kontextu, bufferů a AAD
+    E->>C: Generate_Nonce_Prefix (8 B z TRNG)
+    E->>C: Init_Context(klíč, prefix)
+    C-->>E: Ok
+    E-->>F: CEncrypted_File (dekorátor)
+    F-->>P: IFile*
+    P->>P: Secure_Zero(request), opened_files[slot] = dekorátor
+    P-->>S: r0 = slot
+    S-->>L: návrat do režimu tasku (rfeia), r0
+    L-->>T: handle f
+
+    alt kterákoli kontrola selže
+        F->>D: Release_Opened_File(raw), pokud už byl otevřen
+        P->>P: Secure_Zero(request)
+        P-->>T: Invalid_Handle
+    end
+```
+
+Další `write(f, …)` a `read(f, …)` jdou stejnou cestou (`swi 66`, `swi 65`) až do `Handle_Filesystem_SWI`. Ten zavolá `opened_files[f]->Write` / `Read`, tedy dekorátor místo ovladače:
+
+```mermaid
+sequenceDiagram
+    participant A as Task A
+    participant EA as CEncrypted_File (A)
+    participant K as Kanál (IFile)
+    participant EB as CEncrypted_File (B)
+    participant B as Task B
+
+    A->>EA: write(f, "ahoj", 4) přes SWI
+    EA->>EA: kontroly (režim, délka, Is_User_Range)<br/>Encrypt(kontext, AAD, text), čítač + 1
+    EA->>K: mInner->Write(celý záznam)
+    EA-->>A: 4 (bajty čistého textu)
+    B->>EB: read(f, buf, n) přes SWI
+    EB->>K: mInner->Read (broadcast: celý záznam,<br/>roura a UART: hlavička, pak zbytek)
+    K-->>EB: záznam
+    EB->>EB: Decrypt(kontext, AAD, záznam): tag, čítač
+    alt ověření prošlo
+        EB-->>B: nejvýš n bajtů textu, zbytek čeká v jádře
+    else Auth_Failed, Replay, Bad_Format
+        EB-->>B: 0, kód přes ioctl Get_Last_Error
+    end
+```
+
 <a id="sifrovani"></a>
 
 ## 3. Šifrování
 
 Šifrovací část je od zbytku jádra oddělená. Dekorátor `CEncrypted_File` ([2.2](#dekorator)) neví, jakou šifru používá, a šifra neví, z jakého kanálu záznam pochází. Obě strany spojuje jediné rozhraní `IRecord_Cipher`.
+
+<div style="page-break-after: always;"></div>
 
 <a id="vrstvy"></a>
 
@@ -237,7 +317,7 @@ classDiagram
         vlastní kontext pro každý handle
     }
     class IRecord_Cipher {
-        <<interface>>
+        «rozhraní»
         +Info()
         +Init_Context()
         +Encrypt()
@@ -423,12 +503,11 @@ Omezení by bylo možné odstranit tím, že by si jádro pamatovalo prefix a č
 
 Chyby původního KIV-RTOS, které šifrovaná vrstva odhalila nebo potřebovala opravit. Mění vnitřní chování i pro stávající tasky; jejich rozhraní zůstává stejné. Sloupec **Proč pro zadání** říká, proč bez opravy šifrovaná vrstva nebo demo nefungovaly.
 
+<div style="page-break-after: always;"></div>
+
 <a id="opravy-soubory"></a>
 
 ### 4.1 Soubory a handly
-
-<!-- Aby nebyla tabulka dělená stránkami -->
-<div style="page-break-after: always;"></div>
 
 | Kde | Před opravou | Příklad | Po opravě | Proč pro zadání |
 |---|---|---|---|---|
@@ -512,6 +591,8 @@ Výsledek je v `sources/build/`: `kernel.elf` pro ZeroMate a `kernel.srec` pro d
 
 - **ZeroMate:** načíst `sources/build/kernel.elf`. Výstup loggeru je na UART terminálu emulátoru.
 - **Deska:** nahrát přes UART flasher z upstream KIV-RTOS (`misc/flasher`) a číst sériovou linku (115200 Bd, 8N1).
+- **Před každým testem desku odpojit a znovu připojit.** Po připojení běží bootloader, který čeká na flasher; jinak dál běží předchozí image a nový se nenahraje, případně test začne s UARTem a TRNG ve stavu z minulého běhu.
+- Nahrání a spuštění testu jsou spojené `&&`, takže se log začne číst hned po nahrání a nic z něj neuteče.
 
 <!-- Aby codeblock nebyl rozdělen -->
 <div style="page-break-after: always;"></div>
@@ -521,18 +602,17 @@ PORT=/dev/ttyUSB0
 FLASHER=<cesta>/KIV-RTOS/misc/flasher/uart_flasher
 # zde nastavit spravne hodnoty pro PORT linux cestu a FLASHER cestu ke flasheru
 
-sudo "$FLASHER" sources/build/kernel.srec "$PORT"
-sudo stty -F "$PORT" 115200 raw -echo && sudo cat "$PORT"
-# nahraje image na desku a vypisuje log (sady bcast a pipe, běžné sestavení)
+sudo "$FLASHER" sources/build/kernel.srec "$PORT" && sudo stty -F "$PORT" 115200 raw -echo && sudo cat "$PORT"
+# nahraje image na desku a hned vypisuje log (sady bcast a pipe, běžné sestavení)
 
 python3 -m venv misc/uart_peer/.venv && misc/uart_peer/.venv/bin/pip install -r misc/uart_peer/requirements.txt
-# jen poprvé a jen když systémový python3 nemá knihovnu cryptography (na Ubuntu ji často má balík python3-cryptography); pak v dalších příkazech použít misc/uart_peer/.venv/bin/python místo python3 (podrobně misc/uart_peer/README.md)
+# pro přípravu .venv prostředí s potřebnými knihovnami
 
-python3 misc/uart_peer/uart_peer.py --self-test
+./misc/uart_peer/.venv/bin/python misc/uart_peer/uart_peer.py --self-test
 # kontrola formátu záznamu a šifry v PC skriptu bez desky
 
-sudo "$FLASHER" sources/build/kernel.srec "$PORT" && sudo python3 misc/uart_peer/uart_peer.py "$PORT"
-# sada uart: místo cat běží PC strana
+sudo "$FLASHER" sources/build/kernel.srec "$PORT" && sudo ./misc/uart_peer/.venv/bin/python misc/uart_peer/uart_peer.py "$PORT"
+# sada uart: ověří PC skript, nahraje image a hned spustí PC stranu místo cat
 ```
 
 ### 5.3 Řízení pořadí
